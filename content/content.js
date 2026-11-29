@@ -522,6 +522,7 @@ if (!window.cssInspectorInjected) {
       if (inspectParentBtn && currentAnimTarget) {
         e.preventDefault();
         e.stopPropagation();
+        clickedTarget = currentAnimTarget;
         inspectElement(currentAnimTarget, null);
         updateOverlay(currentAnimTarget);
         return;
@@ -532,7 +533,7 @@ if (!window.cssInspectorInjected) {
       if (classEl) {
         const text = classEl.textContent.trim();
         if (text) {
-          navigator.clipboard.writeText(text).then(() => showToast(`Copied ${text}`));
+          copyToClipboard(text);
           return;
         }
       }
@@ -542,7 +543,7 @@ if (!window.cssInspectorInjected) {
       if (opacityBadge) {
         const text = opacityBadge.textContent.trim();
         if (text) {
-          navigator.clipboard.writeText(text).then(() => showToast(`Copied ${text}`));
+          copyToClipboard(text);
           return;
         }
       }
@@ -553,38 +554,38 @@ if (!window.cssInspectorInjected) {
         const hexEl = colorWrap.querySelector('.css-inspector-value-text');
         const hex = hexEl ? hexEl.textContent.trim() : colorWrap.textContent.trim();
         if (hex) {
-          navigator.clipboard.writeText(hex).then(() => showToast(`Copied ${hex}`));
+          copyToClipboard(hex);
           return;
         }
       }
 
-      // 3. If clicked value text (.css-inspector-value-text)
+      // 4. If clicked value text (.css-inspector-value-text)
       const valueTextEl = e.target.closest('.css-inspector-value-text');
       if (valueTextEl) {
         const text = valueTextEl.textContent.trim();
         if (text) {
-          navigator.clipboard.writeText(text).then(() => showToast(`Copied ${text}`));
+          copyToClipboard(text);
           return;
         }
       }
 
-      // 4. If clicked box model values (.css-inspector-box-val, .css-inspector-box-dims)
+      // 5. If clicked box model values (.css-inspector-box-val, .css-inspector-box-dims)
       const boxVal = e.target.closest('.css-inspector-box-val, .css-inspector-box-dims');
       if (boxVal) {
         const text = boxVal.textContent.trim();
         if (text && text !== '-') {
-          navigator.clipboard.writeText(text).then(() => showToast(`Copied ${text}`));
+          copyToClipboard(text);
           return;
         }
       }
 
-      // 5. If clicked any value container (.css-inspector-value)
+      // 6. If clicked any value container (.css-inspector-value)
       const valueEl = e.target.closest('.css-inspector-value');
       if (valueEl) {
         const firstText = valueEl.querySelector('.css-inspector-value-text');
         const text = firstText ? firstText.textContent.trim() : valueEl.textContent.trim();
         if (text) {
-          navigator.clipboard.writeText(text).then(() => showToast(`Copied ${text}`));
+          copyToClipboard(text);
           return;
         }
       }
@@ -592,7 +593,7 @@ if (!window.cssInspectorInjected) {
 
     const header = panel.querySelector('.css-inspector-header');
     header.addEventListener('mousedown', (e) => {
-      if (e.target.closest('.css-inspector-close')) return;
+      if (e.button !== 0 || e.target.closest('.css-inspector-close')) return;
       isDraggingPanel = true;
       dragStartX = e.clientX;
       dragStartY = e.clientY;
@@ -612,9 +613,11 @@ if (!window.cssInspectorInjected) {
         let newX = initialPanelX + dx;
         let newY = initialPanelY + dy;
 
+        const viewW = document.documentElement.clientWidth || window.innerWidth;
+        const viewH = document.documentElement.clientHeight || window.innerHeight;
         const minPanelOffset = isTopFrame ? (RULER_SIZE + 4) : 0;
-        newX = Math.max(minPanelOffset, Math.min(newX, window.innerWidth - panel.offsetWidth));
-        newY = Math.max(minPanelOffset, Math.min(newY, window.innerHeight - panel.offsetHeight));
+        newX = Math.max(minPanelOffset, Math.min(newX, Math.max(minPanelOffset, viewW - panel.offsetWidth)));
+        newY = Math.max(minPanelOffset, Math.min(newY, Math.max(minPanelOffset, viewH - panel.offsetHeight)));
 
         panel.style.left = `${newX}px`;
         panel.style.top = `${newY}px`;
@@ -683,7 +686,14 @@ if (!window.cssInspectorInjected) {
     // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
       // ── Custom shortcut matching ──
-      const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
+      const specialKeyMap = {
+        ' ': 'Space',
+        'ArrowUp': '↑',
+        'ArrowDown': '↓',
+        'ArrowLeft': '←',
+        'ArrowRight': '→'
+      };
+      const key = specialKeyMap[e.key] || (e.key.length === 1 ? e.key.toUpperCase() : e.key);
 
       // Helper to check if a keydown event matches a shortcut definition
       function matchesShortcut(shortcut) {
@@ -738,6 +748,7 @@ if (!window.cssInspectorInjected) {
       // Instant Alt-key measuring when Alt is pressed
       if (e.key === 'Alt') {
         e.preventDefault();
+        if (e.repeat) return;
         isAltPressed = true;
         if (draggingGuide) return;
         if (isTopFrame && hoveredGuide) {
@@ -746,6 +757,7 @@ if (!window.cssInspectorInjected) {
           renderGuideDistances(hoveredGuide, lastMouseX, lastMouseY);
           return;
         }
+        if (isTopFrame && (lastMouseX < RULER_SIZE || lastMouseY < RULER_SIZE)) return;
         const hoveredEl = getElementUnderCursor();
         if (hoveredEl) {
           if (clickedTarget && hoveredEl !== clickedTarget) {
@@ -841,6 +853,7 @@ if (!window.cssInspectorInjected) {
     if (state === isActive) return;
     isActive = state;
     if (!isActive) {
+      isDraggingPanel = false;
       isMeasurementEnabled = false;
       closePanel();
       currentTarget = null;
@@ -871,9 +884,38 @@ if (!window.cssInspectorInjected) {
     }, 2000);
   }
 
+  function copyToClipboard(text) {
+    if (!text) return;
+    const fallbackCopy = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) showToast(`Copied ${text}`);
+      } catch (err) { }
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text)
+        .then(() => showToast(`Copied ${text}`))
+        .catch(fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
+  }
+
   // Scroll logic
   function handleScroll(e) {
     if (!isActive || isDraggingPanel) return;
+
+    if (clickedTarget && !clickedTarget.isConnected) {
+      closePanel();
+    }
 
     // Update rulers and guide lines if document scroll position changed
     if (isTopFrame && (window.scrollX !== lastRulerScrollX || window.scrollY !== lastRulerScrollY)) {
@@ -881,7 +923,9 @@ if (!window.cssInspectorInjected) {
       lastRulerScrollY = window.scrollY;
       updateAllGuidePositions();
       scheduleRulerRedraw();
-      if (hoveredGuide && isAltPressed) {
+      if (draggingGuide) {
+        hideGuideSnapBox();
+      } else if (hoveredGuide && isAltPressed) {
         renderGuideDistances(hoveredGuide, lastMouseX, lastMouseY);
       }
     }
@@ -914,6 +958,10 @@ if (!window.cssInspectorInjected) {
   // Hover logic
   function handleMouseMove(e) {
     if (!isActive || isDraggingPanel || draggingGuide) return;
+
+    if (clickedTarget && !clickedTarget.isConnected) {
+      closePanel();
+    }
 
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
@@ -1670,13 +1718,16 @@ if (!window.cssInspectorInjected) {
       }
     }
 
-    // Viewport Boundary Clamping: Never let any badge be cut off by screen boundaries!
+    // Viewport Boundary Clamping: Never let any badge be cut off by rulers or screen boundaries!
     const screenPad = 10;
+    const minEdge = isTopFrame ? (RULER_SIZE + 6) : screenPad;
+    const viewW = document.documentElement.clientWidth || window.innerWidth;
+    const viewH = document.documentElement.clientHeight || window.innerHeight;
     for (const item of labelItems) {
       const halfW = item.width / 2;
       const halfH = item.height / 2;
-      item.x = Math.max(halfW + screenPad, Math.min(window.innerWidth - halfW - screenPad, item.x));
-      item.y = Math.max(halfH + screenPad, Math.min(window.innerHeight - halfH - screenPad, item.y));
+      item.x = Math.max(halfW + minEdge, Math.min(viewW - halfW - screenPad, item.x));
+      item.y = Math.max(halfH + minEdge, Math.min(viewH - halfH - screenPad, item.y));
       if (!item.isSide) {
         const minAx = left + bl + 6;
         const maxAx = left + width - br - 6;
@@ -2181,6 +2232,7 @@ if (!window.cssInspectorInjected) {
     if (!isActive) return;
 
     if (suppressNextClick || draggingGuide) {
+      suppressNextClick = false;
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -2270,7 +2322,8 @@ if (!window.cssInspectorInjected) {
       showToast("Distance Measurement: OFF");
     } else {
       isMeasuring = true;
-      const hovered = getElementUnderCursor();
+      const onRuler = isTopFrame && (lastMouseX < RULER_SIZE || lastMouseY < RULER_SIZE);
+      const hovered = onRuler ? null : getElementUnderCursor();
       if (clickedTarget && hovered && hovered !== clickedTarget) {
         measureTarget = hovered;
         renderMeasurement(clickedTarget, measureTarget);
@@ -2570,12 +2623,15 @@ if (!window.cssInspectorInjected) {
       if (!moved) break;
     }
 
-    // Keep within screen bounds
+    // Keep within screen & ruler bounds
+    const minEdge = isTopFrame ? (RULER_SIZE + 6) : 8;
+    const viewW = document.documentElement.clientWidth || window.innerWidth;
+    const viewH = document.documentElement.clientHeight || window.innerHeight;
     for (const b of badges) {
       const halfW = b.width / 2;
       const halfH = b.height / 2;
-      b.x = Math.max(halfW + 8, Math.min(window.innerWidth - halfW - 8, b.x));
-      b.y = Math.max(halfH + 8, Math.min(window.innerHeight - halfH - 8, b.y));
+      b.x = Math.max(halfW + minEdge, Math.min(viewW - halfW - 8, b.x));
+      b.y = Math.max(halfH + minEdge, Math.min(viewH - halfH - 8, b.y));
     }
   }
 
@@ -3670,6 +3726,8 @@ if (!window.cssInspectorInjected) {
     } catch (err) { }
 
     // Position panel reliably based on click or element bounding box
+    const viewW = document.documentElement.clientWidth || window.innerWidth;
+    const viewH = document.documentElement.clientHeight || window.innerHeight;
     const clientX = (e && typeof e.clientX === 'number' && (e.clientX > 0 || e.clientY > 0)) ? e.clientX : (rect.left + rect.width / 2);
     const clientY = (e && typeof e.clientY === 'number' && (e.clientX > 0 || e.clientY > 0)) ? e.clientY : (rect.top + rect.height / 2);
 
@@ -3680,19 +3738,19 @@ if (!window.cssInspectorInjected) {
     let left = clientX + 15;
 
     // Check if it goes off bottom
-    if (top + panelHeight > window.innerHeight) {
+    if (top + panelHeight > viewH) {
       top = clientY - panelHeight - 15;
     }
 
     // Check if it goes off right
-    if (left + panelWidth > window.innerWidth) {
+    if (left + panelWidth > viewW) {
       left = clientX - panelWidth - 15;
     }
 
     // Final boundary checks just in case
     const minBoundary = isTopFrame ? (RULER_SIZE + 6) : 10;
-    top = Math.max(minBoundary, top);
-    left = Math.max(minBoundary, left);
+    top = Math.max(minBoundary, Math.min(top, Math.max(minBoundary, viewH - panelHeight - 8)));
+    left = Math.max(minBoundary, Math.min(left, Math.max(minBoundary, viewW - panelWidth - 8)));
 
     panel.style.top = `${top}px`;
     panel.style.left = `${left}px`;
@@ -3760,12 +3818,16 @@ if (!window.cssInspectorInjected) {
     function bindRulerEvents(rulerEl, orientation) {
       rulerEl.addEventListener('mouseenter', (e) => {
         if (!isActive || draggingGuide) return;
+        lastMouseX = e.clientX;
+        lastMouseY = e.clientY;
         if (!clickedTarget && overlay) overlay.classList.remove('active');
         showRulerHint(orientation, e.clientX, e.clientY);
       });
 
       rulerEl.addEventListener('mousemove', (e) => {
         if (!isActive || draggingGuide) return;
+        lastMouseX = e.clientX;
+        lastMouseY = e.clientY;
         rulerMouseX = e.clientX;
         rulerMouseY = e.clientY;
         showRulerHint(orientation, e.clientX, e.clientY);
@@ -3838,8 +3900,9 @@ if (!window.cssInspectorInjected) {
       scheduleRulerRedraw();
     }, { passive: true });
 
-    // Cancel any active guide drag or Alt state if the window loses focus
+    // Cancel any active drags or Alt state if the window loses focus
     window.addEventListener('blur', () => {
+      isDraggingPanel = false;
       isAltPressed = false;
       clearGuideDistances();
       if (draggingGuide) cancelGuideDrag();
@@ -3988,7 +4051,16 @@ if (!window.cssInspectorInjected) {
 
         if (shiftTopPx === null && shiftLeftPx === null && !shrinkWidth && !shrinkHeight) return;
 
-        toShift.push({ el, pos, shiftTopPx, shiftLeftPx, shrinkWidth, shrinkHeight });
+        toShift.push({
+          el,
+          pos,
+          shiftTopPx,
+          shiftLeftPx,
+          shrinkWidth,
+          shrinkHeight,
+          origMaxWidth: styles.maxWidth,
+          origMaxHeight: styles.maxHeight
+        });
       };
 
       for (let i = 0; i < scanRoots.length; i++) {
@@ -4006,15 +4078,25 @@ if (!window.cssInspectorInjected) {
       }
 
       for (let i = 0; i < toShift.length; i++) {
-        const { el, pos, shiftTopPx, shiftLeftPx, shrinkWidth, shrinkHeight } = toShift[i];
+        const { el, pos, shiftTopPx, shiftLeftPx, shrinkWidth, shrinkHeight, origMaxWidth, origMaxHeight } = toShift[i];
         shiftedElements.set(el, {
           position: pos,
           props: saveInlineProps(el, ['top', 'left', 'max-width', 'max-height'])
         });
         if (shiftTopPx !== null) el.style.setProperty('top', `${shiftTopPx}px`, 'important');
         if (shiftLeftPx !== null) el.style.setProperty('left', `${shiftLeftPx}px`, 'important');
-        if (shrinkWidth) el.style.setProperty('max-width', `calc(100% - ${RULER_SIZE}px)`, 'important');
-        if (shrinkHeight) el.style.setProperty('max-height', `calc(100% - ${RULER_SIZE}px)`, 'important');
+        if (shrinkWidth) {
+          const maxWVal = (origMaxWidth && origMaxWidth !== 'none')
+            ? `min(${origMaxWidth}, calc(100% - ${RULER_SIZE}px))`
+            : `calc(100% - ${RULER_SIZE}px)`;
+          el.style.setProperty('max-width', maxWVal, 'important');
+        }
+        if (shrinkHeight) {
+          const maxHVal = (origMaxHeight && origMaxHeight !== 'none')
+            ? `min(${origMaxHeight}, calc(100% - ${RULER_SIZE}px))`
+            : `calc(100% - ${RULER_SIZE}px)`;
+          el.style.setProperty('max-height', maxHVal, 'important');
+        }
       }
     } finally {
       if (fixedShiftObserver) fixedShiftObserver.takeRecords();
@@ -4149,12 +4231,14 @@ if (!window.cssInspectorInjected) {
 
   function showRulerHint(orientation, clientX, clientY) {
     if (!rulerHint) return;
+    const viewW = document.documentElement.clientWidth || window.innerWidth;
+    const viewH = document.documentElement.clientHeight || window.innerHeight;
     if (orientation === 'h') {
       const docX = Math.round(clientX - RULER_SIZE + window.scrollX);
       rulerHint.textContent = `Drag ↓ for line · ${docX}px`;
       rulerHint.classList.add('visible');
       const hintW = rulerHint.offsetWidth || 120;
-      const left = Math.max(RULER_SIZE + 6, Math.min(clientX + 10, window.innerWidth - hintW - 8));
+      const left = Math.max(RULER_SIZE + 6, Math.min(clientX + 10, viewW - hintW - 8));
       rulerHint.style.left = `${left}px`;
       rulerHint.style.top = `${RULER_SIZE + 6}px`;
     } else {
@@ -4162,7 +4246,7 @@ if (!window.cssInspectorInjected) {
       rulerHint.textContent = `Drag → for line · ${docY}px`;
       rulerHint.classList.add('visible');
       const hintH = rulerHint.offsetHeight || 22;
-      const top = Math.max(RULER_SIZE + 6, Math.min(clientY + 10, window.innerHeight - hintH - 8));
+      const top = Math.max(RULER_SIZE + 6, Math.min(clientY + 10, viewH - hintH - 8));
       rulerHint.style.left = `${RULER_SIZE + 6}px`;
       rulerHint.style.top = `${top}px`;
     }
@@ -4185,15 +4269,17 @@ if (!window.cssInspectorInjected) {
     guideBadge.classList.toggle('snapped', !willRemove && !!snapLabel);
     guideBadge.classList.add('visible');
 
+    const viewW = document.documentElement.clientWidth || window.innerWidth;
+    const viewH = document.documentElement.clientHeight || window.innerHeight;
     const badgeW = guideBadge.offsetWidth || 72;
     const badgeH = guideBadge.offsetHeight || 22;
     let left = clientX + 14;
     let top = clientY + 14;
 
-    if (left + badgeW > window.innerWidth - 8) {
+    if (left + badgeW > viewW - 8) {
       left = clientX - badgeW - 14;
     }
-    if (top + badgeH > window.innerHeight - 8) {
+    if (top + badgeH > viewH - 8) {
       top = clientY - badgeH - 14;
     }
     left = Math.max(RULER_SIZE + 6, left);
@@ -4243,8 +4329,10 @@ if (!window.cssInspectorInjected) {
     const svgNS = 'http://www.w3.org/2000/svg';
     const isH = activeGuide.orientation === 'h';
     const scrollOffset = isH ? window.scrollY : window.scrollX;
-    const viewMainMax = isH ? window.innerHeight : window.innerWidth;
-    const viewCrossMax = isH ? window.innerWidth : window.innerHeight;
+    const viewW = document.documentElement.clientWidth || window.innerWidth;
+    const viewH = document.documentElement.clientHeight || window.innerHeight;
+    const viewMainMax = isH ? viewH : viewW;
+    const viewCrossMax = isH ? viewW : viewH;
     const rawCross = isH ? cursorX : cursorY;
     const crossPos = Math.round(Math.max(RULER_SIZE + 28, Math.min(rawCross || (viewCrossMax / 2), viewCrossMax - 28))) + 0.5;
 
@@ -4256,8 +4344,9 @@ if (!window.cssInspectorInjected) {
     if (sameAxis.length === 1) {
       const g = sameAxis[0];
       const gScreen = RULER_SIZE + g.pos - scrollOffset;
+      const originScreen = RULER_SIZE - scrollOffset;
       if (g.pos > 0) {
-        segments.push({ startScreen: RULER_SIZE, endScreen: gScreen, dist: Math.round(g.pos), isPrimary: true });
+        segments.push({ startScreen: originScreen, endScreen: gScreen, dist: Math.round(g.pos), isPrimary: true });
       }
       const distToEdge = Math.round(viewMainMax - gScreen);
       if (distToEdge > 0) {
@@ -4271,7 +4360,7 @@ if (!window.cssInspectorInjected) {
         if (dist <= 0) continue;
         const startScreen = RULER_SIZE + a.pos - scrollOffset;
         const endScreen = RULER_SIZE + b.pos - scrollOffset;
-        const isPrimary = (a.id === activeGuide.id || b.id === activeGuide.id);
+        const isPrimary = (a.pos === activeGuide.pos || b.pos === activeGuide.pos);
         segments.push({ startScreen, endScreen, dist, isPrimary });
       }
     }
@@ -4368,17 +4457,17 @@ if (!window.cssInspectorInjected) {
       if (isH && drawSpan < badgeH + 8) {
         const side = (narrowIndex++ % 2 === 0) ? 1 : -1;
         centerX = crossPos + side * (badgeW / 2 + 12);
-        if (centerX + badgeW / 2 > window.innerWidth - 6) centerX = crossPos - (badgeW / 2 + 12);
+        if (centerX + badgeW / 2 > viewW - 6) centerX = crossPos - (badgeW / 2 + 12);
         if (centerX - badgeW / 2 < RULER_SIZE + 6) centerX = crossPos + (badgeW / 2 + 12);
       } else if (!isH && drawSpan < badgeW + 10) {
         const side = (narrowIndex++ % 2 === 0) ? -1 : 1;
         centerY = crossPos + side * (badgeH / 2 + 10);
         if (centerY - badgeH / 2 < RULER_SIZE + 6) centerY = crossPos + (badgeH / 2 + 10);
-        if (centerY + badgeH / 2 > window.innerHeight - 6) centerY = crossPos - (badgeH / 2 + 10);
+        if (centerY + badgeH / 2 > viewH - 6) centerY = crossPos - (badgeH / 2 + 10);
       }
 
-      centerX = Math.max(RULER_SIZE + badgeW / 2 + 4, Math.min(centerX, window.innerWidth - badgeW / 2 - 4));
-      centerY = Math.max(RULER_SIZE + badgeH / 2 + 4, Math.min(centerY, window.innerHeight - badgeH / 2 - 4));
+      centerX = Math.max(RULER_SIZE + badgeW / 2 + 4, Math.min(centerX, viewW - badgeW / 2 - 4));
+      centerY = Math.max(RULER_SIZE + badgeH / 2 + 4, Math.min(centerY, viewH - badgeH / 2 - 4));
 
       pill.style.setProperty('left', `${centerX}px`, 'important');
       pill.style.setProperty('top', `${centerY}px`, 'important');
@@ -4391,8 +4480,8 @@ if (!window.cssInspectorInjected) {
 
     const scrollX = window.scrollX;
     const scrollY = window.scrollY;
-    const viewW = window.innerWidth;
-    const viewH = window.innerHeight;
+    const viewW = document.documentElement.clientWidth || window.innerWidth;
+    const viewH = document.documentElement.clientHeight || window.innerHeight;
 
     walkPageElements(document.body, (el) => {
       const rect = el.getBoundingClientRect();
@@ -4679,7 +4768,7 @@ if (!window.cssInspectorInjected) {
     endGuideDragCleanup(guide);
 
     suppressNextClick = true;
-    setTimeout(() => { suppressNextClick = false; }, 120);
+    setTimeout(() => { suppressNextClick = false; }, 50);
 
     const scrollOffset = guide.orientation === 'h' ? window.scrollY : window.scrollX;
     const screenPos = RULER_SIZE + guide.pos - scrollOffset;
