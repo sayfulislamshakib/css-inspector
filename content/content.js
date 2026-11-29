@@ -2,6 +2,8 @@ if (!window.cssInspectorInjected) {
   window.cssInspectorInjected = true;
 
   const myInstanceId = Math.random().toString(36).substring(2, 15);
+  const isTopFrame = (window === window.top);
+  const RULER_SIZE = 20;
 
   // State
   let isActive = false;
@@ -15,7 +17,6 @@ if (!window.cssInspectorInjected) {
   let overlayContent = null;
   let overlayHighlight = null;
   let overlayGaps = null;
-  let clickedOverlay = null;
   let panel = null;
   const collapsedSections = new Set();
   let isFrameHovered = false;
@@ -24,6 +25,43 @@ if (!window.cssInspectorInjected) {
   let selectedOverlayContainer = null;
   let gapHighlightsContainer = null;
   let leaderSvg = null;
+  let overlayLabelEls = [];
+
+  // Ruler & Guide Lines state (top frame only)
+  let rulersRoot = null;
+  let rulerCorner = null;
+  let rulerTop = null;
+  let rulerLeft = null;
+  let rulerTopCanvas = null;
+  let rulerLeftCanvas = null;
+  let rulerTopCtx = null;
+  let rulerLeftCtx = null;
+  let rulerHint = null;
+  let guidesContainer = null;
+  let guideBadge = null;
+  let guideSnapBox = null;
+  const guides = [];
+  let nextGuideId = 1;
+  let draggingGuide = null;
+  let hoveredGuide = null;
+  let activeSnapTargets = [];
+  const GUIDE_SNAP_THRESHOLD = 6;
+  const GUIDE_IGNORED_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'META', 'LINK', 'HEAD', 'TITLE', 'BR', 'WBR']);
+  let suppressNextClick = false;
+  let rulerRafId = null;
+  let rulerMouseX = null;
+  let rulerMouseY = null;
+  let lastRulerScrollX = window.scrollX;
+  let lastRulerScrollY = window.scrollY;
+
+  // Page layout offset state (pushes website content clear of top & left rulers)
+  let isPageOffsetApplied = false;
+  let isApplyingPageShift = false;
+  let savedHtmlStyles = null;
+  const shiftedElements = new Map();
+  let fixedShiftObserver = null;
+  let fixedShiftTimer = null;
+  const pendingShiftRoots = new Set();
 
   // Gap measurement state
   let measureTarget = null;
@@ -43,10 +81,10 @@ if (!window.cssInspectorInjected) {
 
   function isOurUI(el) {
     if (!el) return true;
-    if (el === overlay || el === clickedOverlay || el === leaderSvg) return true;
+    if (el === overlay || el === leaderSvg || el === rulersRoot || el === panel || el === measureOverlay || el === measureOverlayB || el === measureSvg) return true;
     if (el.id && el.id.startsWith('css-inspector-')) return true;
-    if (el.className && typeof el.className === 'string' && el.className.includes('css-inspector-')) return true;
-    if (el.closest && (el.closest('#css-inspector-panel') || el.closest('#css-inspector-overlay-container') || el.closest('#css-inspector-toast') || el.closest('#css-inspector-leader-svg'))) return true;
+    if (typeof el.className === 'string' && el.className.includes('css-inspector-')) return true;
+    if ((panel && panel.contains(el)) || (overlay && overlay.contains(el)) || (rulersRoot && rulersRoot.contains(el))) return true;
     return false;
   }
 
@@ -194,15 +232,6 @@ if (!window.cssInspectorInjected) {
   function init() {
     if (document.getElementById('css-inspector-overlay-container')) return;
 
-    // Ensure Inter font is loaded
-    if (!document.getElementById('css-inspector-font-inter')) {
-      const fontLink = document.createElement('link');
-      fontLink.id = 'css-inspector-font-inter';
-      fontLink.rel = 'stylesheet';
-      fontLink.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap';
-      document.head.appendChild(fontLink);
-    }
-
     // Custom keyboard shortcuts
     const defaultShortcuts = {
       toggleInspector: { ctrlKey: true, shiftKey: true, altKey: false, key: 'E' },
@@ -320,13 +349,9 @@ if (!window.cssInspectorInjected) {
     <span class="css-inspector-olabel" data-pos="content-dims"></span>
   `;
     overlay.appendChild(overlayLabels);
+    overlayLabelEls = Array.from(overlayLabels.querySelectorAll('.css-inspector-olabel'));
 
     document.body.appendChild(overlay);
-
-    // Create clicked overlay
-    clickedOverlay = document.createElement('div');
-    clickedOverlay.id = 'css-inspector-clicked-overlay';
-    document.body.appendChild(clickedOverlay);
 
     // Create gap measurement overlays
     measureOverlay = document.createElement('div');
@@ -342,6 +367,11 @@ if (!window.cssInspectorInjected) {
     measureSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     measureSvg.id = 'css-inspector-measure-svg';
     document.body.appendChild(measureSvg);
+
+    // Create Figma-style canvas rulers & guide lines (top frame only)
+    if (isTopFrame) {
+      initRulers();
+    }
 
     // Create panel
     panel = document.createElement('div');
@@ -390,12 +420,6 @@ if (!window.cssInspectorInjected) {
           `[data-side="${regionKey}"], [data-box="${regionKey}"], [data-highlight="${regionKey}"]`
         );
         matchingElements.forEach(el => el.classList.add('css-inspector-region-selected'));
-      });
-    }
-
-    function clearSelectedHighlightUI() {
-      contentEl.querySelectorAll('.css-inspector-region-selected').forEach(el => {
-        el.classList.remove('css-inspector-region-selected');
       });
     }
 
@@ -585,8 +609,9 @@ if (!window.cssInspectorInjected) {
         let newX = initialPanelX + dx;
         let newY = initialPanelY + dy;
 
-        newX = Math.max(0, Math.min(newX, window.innerWidth - panel.offsetWidth));
-        newY = Math.max(0, Math.min(newY, window.innerHeight - panel.offsetHeight));
+        const minPanelOffset = isTopFrame ? (RULER_SIZE + 4) : 0;
+        newX = Math.max(minPanelOffset, Math.min(newX, window.innerWidth - panel.offsetWidth));
+        newY = Math.max(minPanelOffset, Math.min(newY, window.innerHeight - panel.offsetHeight));
 
         panel.style.left = `${newX}px`;
         panel.style.top = `${newY}px`;
@@ -600,7 +625,7 @@ if (!window.cssInspectorInjected) {
     // Listeners
     document.addEventListener('mousemove', handleMouseMove, true);
     document.addEventListener('click', handleClick, true);
-    document.addEventListener('scroll', handleScroll, true);
+    document.addEventListener('scroll', handleScroll, { capture: true, passive: true });
 
     // Handle mouse leaving the frame to prevent stuck overlays
     document.addEventListener('mouseout', (e) => {
@@ -613,14 +638,25 @@ if (!window.cssInspectorInjected) {
           overlay.classList.remove('active');
         }
         currentTarget = null;
+        if (isTopFrame && !draggingGuide) {
+          rulerMouseX = null;
+          rulerMouseY = null;
+          hideRulerHint();
+          scheduleRulerRedraw();
+        }
       }
     }, true);
 
     // Intercept other actions and record mouse down target for fast moving/animating items
     const intercept = (e) => {
       if (!isActive) return;
+      if (draggingGuide) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const target = (e.composedPath && e.composedPath()[0]) || e.target;
-      if (target && target.closest && target.closest('#css-inspector-panel')) return;
+      if (target && target.closest && (target.closest('#css-inspector-panel') || target.closest('#css-inspector-rulers-root'))) return;
 
       if (e.type === 'mousedown' || e.type === 'pointerdown') {
         if (!isOurUI(target)) {
@@ -696,9 +732,10 @@ if (!window.cssInspectorInjected) {
       // ── Built-in keyboard shortcuts (only when inspector is active) ──
       if (!isActive) return;
 
-      // Instant Alt-key measuring when Alt is pressed
+      // Instant Alt-key measuring when Alt is pressed (skip while dragging a guide line)
       if (e.key === 'Alt') {
         e.preventDefault();
+        if (draggingGuide) return;
         const hoveredEl = getElementUnderCursor();
         if (hoveredEl) {
           if (clickedTarget && hoveredEl !== clickedTarget) {
@@ -720,7 +757,9 @@ if (!window.cssInspectorInjected) {
         e.preventDefault();
         e.stopPropagation();
 
-        if (isMeasuring) {
+        if (draggingGuide) {
+          cancelGuideDrag();
+        } else if (isMeasuring) {
           // Exit measurement mode first
           clearMeasurement();
         } else if (clickedTarget) {
@@ -747,7 +786,6 @@ if (!window.cssInspectorInjected) {
   function closePanel() {
     if (panel) panel.classList.remove('active');
     if (overlay) overlay.classList.remove('active');
-    if (clickedOverlay) clickedOverlay.classList.remove('active');
     if (overlayHighlight) overlayHighlight.classList.remove('active');
     if (selectedOverlayContainer) selectedOverlayContainer.innerHTML = '';
     if (gapHighlightsContainer) gapHighlightsContainer.innerHTML = '';
@@ -794,9 +832,11 @@ if (!window.cssInspectorInjected) {
       currentTarget = null;
       isFrameHovered = false;
       document.body.classList.remove('css-inspector-mode-active');
+      if (isTopFrame) hideRulers();
       showToast("Inspector: OFF");
     } else {
       document.body.classList.add('css-inspector-mode-active');
+      if (isTopFrame) showRulers();
       showToast("Inspector: ON");
     }
   }
@@ -821,13 +861,12 @@ if (!window.cssInspectorInjected) {
   function handleScroll(e) {
     if (!isActive || isDraggingPanel) return;
 
-    // Update clicked overlay (selection indicator) position
-    if (clickedTarget) {
-      const rect = clickedTarget.getBoundingClientRect();
-      clickedOverlay.style.top = `${rect.top}px`;
-      clickedOverlay.style.left = `${rect.left}px`;
-      clickedOverlay.style.width = `${rect.width}px`;
-      clickedOverlay.style.height = `${rect.height}px`;
+    // Update rulers and guide lines if document scroll position changed
+    if (isTopFrame && (window.scrollX !== lastRulerScrollX || window.scrollY !== lastRulerScrollY)) {
+      lastRulerScrollX = window.scrollX;
+      lastRulerScrollY = window.scrollY;
+      updateAllGuidePositions();
+      scheduleRulerRedraw();
     }
 
     // Update measurement overlays on scroll
@@ -857,10 +896,16 @@ if (!window.cssInspectorInjected) {
 
   // Hover logic
   function handleMouseMove(e) {
-    if (!isActive || isDraggingPanel) return;
+    if (!isActive || isDraggingPanel || draggingGuide) return;
 
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
+
+    if (isTopFrame && (e.clientX !== rulerMouseX || e.clientY !== rulerMouseY)) {
+      rulerMouseX = e.clientX;
+      rulerMouseY = e.clientY;
+      scheduleRulerRedraw();
+    }
 
     const rawTarget = (e.composedPath && e.composedPath()[0]) || e.target;
     if (isOurUI(rawTarget)) return;
@@ -898,11 +943,11 @@ if (!window.cssInspectorInjected) {
 
       // Only measure on hover if measurement mode is enabled or user holds Alt / Shift
       if (isMeasurementEnabled || e.altKey || e.shiftKey) {
-        if (target && target !== clickedTarget && target !== overlay && target !== clickedOverlay && !(target.id && target.id.startsWith('css-inspector-'))) {
+        if (target !== clickedTarget) {
           measureTarget = target;
           isMeasuring = true;
           renderMeasurement(clickedTarget, target);
-        } else if (isMeasuring && (!target || target === clickedTarget)) {
+        } else if (isMeasuring) {
           clearMeasurement();
         }
       } else if (isMeasuring) {
@@ -930,14 +975,10 @@ if (!window.cssInspectorInjected) {
 
     // If measurement mode is ON (Alt+M) or holding Alt, show distance measurement in default hover state to parent container!
     if (isMeasurementEnabled || e.altKey) {
-      if (target && target !== overlay && target !== clickedOverlay && !(target.id && target.id.startsWith('css-inspector-'))) {
-        const parentContainer = getReferenceContainer(target);
-        if (parentContainer && parentContainer !== target) {
-          isMeasuring = true;
-          renderMeasurement(parentContainer, target);
-        } else if (isMeasuring) {
-          clearMeasurement();
-        }
+      const parentContainer = getReferenceContainer(target);
+      if (parentContainer && parentContainer !== target) {
+        isMeasuring = true;
+        renderMeasurement(parentContainer, target);
       } else if (isMeasuring) {
         clearMeasurement();
       }
@@ -1034,7 +1075,7 @@ if (!window.cssInspectorInjected) {
     }
 
     // Update overlay value labels positions and text
-    const labels = overlay.querySelectorAll('.css-inspector-olabel');
+    const labels = overlayLabelEls;
     let contentW = Math.max(0, rect.width - bl - br - pl - pr);
     let contentH = Math.max(0, rect.height - bt - bb - pt - pb);
     if (styles.boxSizing === 'content-box' && styles.width && styles.width !== 'auto' && styles.width.endsWith('px')) {
@@ -1045,13 +1086,6 @@ if (!window.cssInspectorInjected) {
     }
     const contentCenterX = left + bl + pl + contentW / 2;
     const contentCenterY = top + bt + pt + contentH / 2;
-
-    // Anchor & initial placement logic for pin leader line system
-    const isThinElement = rect.height < 60;
-    const isNarrowElement = rect.width < 120;
-    const isWidthActive = selectedHighlightRegions.has('width') || currentHighlightedRegion === 'width';
-    const isPaddingTopActive = (selectedHighlightRegions.has('padding') || selectedHighlightRegions.has('padding-all') || selectedHighlightRegions.has('padding-top') || currentHighlightedRegion === 'padding' || currentHighlightedRegion === 'padding-all' || currentHighlightedRegion === 'padding-top') && pt > 0;
-    const isPaddingBottomActive = (selectedHighlightRegions.has('padding') || selectedHighlightRegions.has('padding-all') || selectedHighlightRegions.has('padding-bottom') || currentHighlightedRegion === 'padding' || currentHighlightedRegion === 'padding-all' || currentHighlightedRegion === 'padding-bottom') && pb > 0;
 
     // Cache target geometry for smart single/dual line positioning
     overlay._inspectorContext = {
@@ -1398,10 +1432,11 @@ if (!window.cssInspectorInjected) {
   }
 
   function resolveVisibleOverlayLabelOverlaps() {
-    const visibleLabels = [
-      ...Array.from(overlay.querySelectorAll('.css-inspector-olabel.visible')),
-      ...Array.from(gapHighlightsContainer ? gapHighlightsContainer.querySelectorAll('.css-inspector-gap-badge') : [])
-    ];
+    const visibleLabels = overlayLabelEls.filter(lbl => lbl.classList.contains('visible'));
+    if (gapHighlightsContainer && gapHighlightsContainer.childElementCount > 0) {
+      const gapBadges = gapHighlightsContainer.querySelectorAll('.css-inspector-gap-badge');
+      for (let i = 0; i < gapBadges.length; i++) visibleLabels.push(gapBadges[i]);
+    }
 
     if (visibleLabels.length === 0) {
       if (leaderSvg) leaderSvg.innerHTML = '';
@@ -1660,8 +1695,7 @@ if (!window.cssInspectorInjected) {
       hideOverlayLabels();
       return;
     }
-    const labels = overlay.querySelectorAll('.css-inspector-olabel');
-    labels.forEach(lbl => {
+    overlayLabelEls.forEach(lbl => {
       const pos = lbl.dataset.pos;
       const match = flattened.some(type => {
         if (!type || typeof type !== 'string') return false;
@@ -1686,8 +1720,9 @@ if (!window.cssInspectorInjected) {
   }
 
   function hideOverlayLabels() {
-    const labels = overlay.querySelectorAll('.css-inspector-olabel');
-    labels.forEach(lbl => lbl.classList.remove('visible'));
+    for (let i = 0; i < overlayLabelEls.length; i++) {
+      overlayLabelEls[i].classList.remove('visible');
+    }
     if (gapHighlightsContainer && !selectedHighlightRegions.has('gap') && currentHighlightedRegion !== 'gap') {
       gapHighlightsContainer.innerHTML = '';
     }
@@ -2128,10 +2163,16 @@ if (!window.cssInspectorInjected) {
   function handleClick(e) {
     if (!isActive) return;
 
+    if (suppressNextClick || draggingGuide) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+
     const rawTarget = (e.composedPath && e.composedPath()[0]) || e.target;
 
-    // If clicking inside panel, let it work normally
-    if (rawTarget && rawTarget.closest && rawTarget.closest('#css-inspector-panel')) {
+    // If clicking inside panel or rulers/guides, let them work normally
+    if (rawTarget && rawTarget.closest && (rawTarget.closest('#css-inspector-panel') || rawTarget.closest('#css-inspector-rulers-root'))) {
       return;
     }
 
@@ -2740,15 +2781,6 @@ if (!window.cssInspectorInjected) {
     };
   }
 
-  function rgbToHex(rgbStr) {
-    const parsed = parseColor(rgbStr);
-    if (parsed) return parsed.hex;
-    const rgb = rgbStr ? rgbStr.match(/\d+/g) : null;
-    if (!rgb || rgb.length < 3) return rgbStr;
-    const hex = (x) => ("0" + parseInt(x).toString(16)).slice(-2);
-    return `#${hex(rgb[0])}${hex(rgb[1])}${hex(rgb[2])}`.toUpperCase();
-  }
-
   function renderColorValueHtml(parsedColor, classText = '') {
     if (!parsedColor) return '';
     const opacityBadge = parsedColor.hasOpacity
@@ -3091,15 +3123,6 @@ if (!window.cssInspectorInjected) {
     function tick() {
       if (clickedTarget && panel && panel.classList.contains('active')) {
         updateOverlay(pauseOnPopup ? clickedTarget : (currentTarget || clickedTarget));
-
-        if (clickedOverlay && clickedOverlay.classList.contains('active')) {
-          const rect = clickedTarget.getBoundingClientRect();
-          clickedOverlay.style.top = `${rect.top}px`;
-          clickedOverlay.style.left = `${rect.left}px`;
-          clickedOverlay.style.width = `${rect.width}px`;
-          clickedOverlay.style.height = `${rect.height}px`;
-        }
-
         animTrackingFrameId = requestAnimationFrame(tick);
       } else {
         stopOverlayAnimationTracking();
@@ -3604,12 +3627,6 @@ if (!window.cssInspectorInjected) {
 
           // Update overlay immediately
           setTimeout(() => {
-            const newRect = clickedTarget.getBoundingClientRect();
-            clickedOverlay.style.width = newRect.width + 'px';
-            clickedOverlay.style.height = newRect.height + 'px';
-            clickedOverlay.style.top = newRect.top + 'px';
-            clickedOverlay.style.left = newRect.left + 'px';
-
             if (pauseOnPopup && clickedTarget) {
               updateOverlay(clickedTarget);
             } else if (currentTarget) {
@@ -3619,13 +3636,6 @@ if (!window.cssInspectorInjected) {
         }
       });
     });
-
-    // Update clicked overlay (selection indicator) position
-    clickedOverlay.style.top = `${rect.top}px`;
-    clickedOverlay.style.left = `${rect.left}px`;
-    clickedOverlay.style.width = `${rect.width}px`;
-    clickedOverlay.style.height = `${rect.height}px`;
-    clickedOverlay.classList.add('active');
 
     // Show box model overlay (margin/padding/content) on the selected element
     updateOverlay(el);
@@ -3663,11 +3673,975 @@ if (!window.cssInspectorInjected) {
     }
 
     // Final boundary checks just in case
-    top = Math.max(10, top);
-    left = Math.max(10, left);
+    const minBoundary = isTopFrame ? (RULER_SIZE + 6) : 10;
+    top = Math.max(minBoundary, top);
+    left = Math.max(minBoundary, left);
 
     panel.style.top = `${top}px`;
     panel.style.left = `${left}px`;
+  }
+
+  // ── Figma-Style Canvas Rulers & Guide Lines System ──
+
+  function initRulers() {
+    if (document.getElementById('css-inspector-rulers-root')) return;
+
+    rulersRoot = document.createElement('div');
+    rulersRoot.id = 'css-inspector-rulers-root';
+
+    guidesContainer = document.createElement('div');
+    guidesContainer.id = 'css-inspector-guides-container';
+    rulersRoot.appendChild(guidesContainer);
+
+    rulerTop = document.createElement('div');
+    rulerTop.id = 'css-inspector-ruler-top';
+    rulerTop.title = 'Drag down to add a horizontal guide line';
+    rulerTopCanvas = document.createElement('canvas');
+    rulerTopCanvas.className = 'css-inspector-ruler-canvas';
+    rulerTopCtx = rulerTopCanvas.getContext('2d');
+    rulerTop.appendChild(rulerTopCanvas);
+    rulersRoot.appendChild(rulerTop);
+
+    rulerLeft = document.createElement('div');
+    rulerLeft.id = 'css-inspector-ruler-left';
+    rulerLeft.title = 'Drag right to add a vertical guide line';
+    rulerLeftCanvas = document.createElement('canvas');
+    rulerLeftCanvas.className = 'css-inspector-ruler-canvas';
+    rulerLeftCtx = rulerLeftCanvas.getContext('2d');
+    rulerLeft.appendChild(rulerLeftCanvas);
+    rulersRoot.appendChild(rulerLeft);
+
+    rulerCorner = document.createElement('div');
+    rulerCorner.id = 'css-inspector-ruler-corner';
+    rulerCorner.textContent = 'px';
+    rulerCorner.title = 'Rulers (px)';
+    rulersRoot.appendChild(rulerCorner);
+
+    rulerHint = document.createElement('div');
+    rulerHint.id = 'css-inspector-ruler-hint';
+    rulersRoot.appendChild(rulerHint);
+
+    guideBadge = document.createElement('div');
+    guideBadge.id = 'css-inspector-guide-badge';
+    rulersRoot.appendChild(guideBadge);
+
+    guideSnapBox = document.createElement('div');
+    guideSnapBox.id = 'css-inspector-guide-snap-box';
+    rulersRoot.appendChild(guideSnapBox);
+
+    document.body.appendChild(rulersRoot);
+
+    // Bind hover & drag-to-create handlers for both rulers
+    function bindRulerEvents(rulerEl, orientation) {
+      rulerEl.addEventListener('mouseenter', (e) => {
+        if (!isActive || draggingGuide) return;
+        if (!clickedTarget && overlay) overlay.classList.remove('active');
+        showRulerHint(orientation, e.clientX, e.clientY);
+      });
+
+      rulerEl.addEventListener('mousemove', (e) => {
+        if (!isActive || draggingGuide) return;
+        rulerMouseX = e.clientX;
+        rulerMouseY = e.clientY;
+        showRulerHint(orientation, e.clientX, e.clientY);
+        scheduleRulerRedraw();
+      });
+
+      rulerEl.addEventListener('mouseleave', () => {
+        if (!draggingGuide) hideRulerHint();
+      });
+
+      rulerEl.addEventListener('mousedown', (e) => {
+        if (!isActive || e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        hideRulerHint();
+        const docPos = orientation === 'h'
+          ? Math.round(e.clientY - RULER_SIZE + window.scrollY)
+          : Math.round(e.clientX - RULER_SIZE + window.scrollX);
+        startGuideDrag(createGuide(orientation, docPos), true, e);
+      });
+    }
+
+    bindRulerEvents(rulerTop, 'h');
+    bindRulerEvents(rulerLeft, 'v');
+
+    // Global drag handlers (registered in capture phase before intercept)
+    document.addEventListener('mousemove', handleGuideDragMove, true);
+    document.addEventListener('mouseup', handleGuideDragEnd, true);
+
+    // Right-click capture handler so host sites cannot hijack right-click removal on guides
+    document.addEventListener('contextmenu', (e) => {
+      if (!isActive) return;
+      const target = (e.composedPath && e.composedPath()[0]) || e.target;
+      if (!target || !target.closest) return;
+
+      const guideEl = target.closest('.css-inspector-guide');
+      if (guideEl) {
+        e.preventDefault();
+        e.stopPropagation();
+        const guideId = Number(guideEl.dataset.guideId);
+        if (draggingGuide && draggingGuide.guide.id === guideId) {
+          cancelGuideDrag();
+        }
+        if (removeGuide(guideId)) {
+          showToast('Guide line removed');
+        }
+        return;
+      }
+
+      if (target.closest('#css-inspector-ruler-corner')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (guides.length > 0) {
+          clearAllGuides();
+          showToast('All guide lines cleared');
+        }
+        return;
+      }
+
+      if (target.closest('#css-inspector-ruler-top') || target.closest('#css-inspector-ruler-left')) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    // Redraw rulers & reposition guides on viewport resize
+    window.addEventListener('resize', () => {
+      if (!isActive) return;
+      updateAllGuidePositions();
+      scheduleRulerRedraw();
+    }, { passive: true });
+
+    // Cancel any active guide drag if the window loses focus
+    window.addEventListener('blur', () => {
+      if (draggingGuide) cancelGuideDrag();
+    });
+  }
+
+  function hasFixedContainingBlock(el) {
+    let parent = el.parentElement;
+    while (parent && parent !== document.documentElement) {
+      const ps = window.getComputedStyle(parent);
+      if (
+        (ps.transform && ps.transform !== 'none') ||
+        (ps.perspective && ps.perspective !== 'none') ||
+        (ps.filter && ps.filter !== 'none') ||
+        (ps.backdropFilter && ps.backdropFilter !== 'none') ||
+        (ps.willChange && /\b(transform|perspective|filter|backdrop-filter)\b/.test(ps.willChange)) ||
+        (ps.contain && /\b(paint|layout|strict|content)\b/.test(ps.contain))
+      ) {
+        return true;
+      }
+      parent = parent.parentElement;
+    }
+    return false;
+  }
+
+  function saveInlineProps(el, propNames) {
+    return propNames.map((prop) => [
+      prop,
+      el.style.getPropertyValue(prop),
+      el.style.getPropertyPriority(prop)
+    ]);
+  }
+
+  function restoreInlineProps(el, savedProps) {
+    if (!el || !savedProps) return;
+    for (let i = 0; i < savedProps.length; i++) {
+      const [prop, val, prio] = savedProps[i];
+      if (val) {
+        el.style.setProperty(prop, val, prio);
+      } else {
+        el.style.removeProperty(prop);
+      }
+    }
+  }
+
+  function walkPageElements(root, visit) {
+    if (!root || root.nodeType !== 1) return;
+    if (root !== document.body && (GUIDE_IGNORED_TAGS.has(root.tagName) || isOurUI(root))) return;
+
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
+      acceptNode(node) {
+        if (GUIDE_IGNORED_TAGS.has(node.tagName) || isOurUI(node)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (node instanceof SVGElement && node.tagName.toLowerCase() !== 'svg') {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    if (root !== document.body) {
+      if (!(root instanceof SVGElement && root.tagName.toLowerCase() !== 'svg')) {
+        visit(root);
+      }
+    }
+
+    let node;
+    while ((node = walker.nextNode())) {
+      visit(node);
+    }
+  }
+
+  function shiftFixedAndStickyElements(roots) {
+    if (!isPageOffsetApplied || !document.body) return;
+    isApplyingPageShift = true;
+    try {
+      const bodyIsStatic = window.getComputedStyle(document.body).position === 'static';
+      const viewportW = document.documentElement.clientWidth || window.innerWidth;
+      const viewportH = window.innerHeight;
+
+      // Phase 1 (Reads only): identify stale shifts to restore and new elements to shift
+      const toRestore = [];
+      for (const [el, saved] of shiftedElements.entries()) {
+        if (!el.isConnected) {
+          shiftedElements.delete(el);
+        } else if (window.getComputedStyle(el).position !== saved.position) {
+          toRestore.push([el, saved]);
+        }
+      }
+
+      const toShift = [];
+      const visited = new Set();
+      const scanRoots = roots && roots.length > 0 ? roots : [document.body];
+
+      const inspectCandidate = (el) => {
+        if (visited.has(el) || shiftedElements.has(el)) return;
+        visited.add(el);
+
+        const styles = window.getComputedStyle(el);
+        const pos = styles.position;
+        if (pos !== 'fixed' && pos !== 'sticky' && pos !== 'absolute') return;
+        if (styles.display === 'none' || styles.visibility === 'hidden') return;
+
+        if (pos === 'fixed' && hasFixedContainingBlock(el)) return;
+        if (pos === 'absolute') {
+          if (!bodyIsStatic) return;
+          const op = el.offsetParent;
+          if (op && op !== document.body && op !== document.documentElement) return;
+        }
+
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+
+        let shiftTopPx = null;
+        let shiftLeftPx = null;
+        let shrinkWidth = false;
+        let shrinkHeight = false;
+
+        const topVal = parseFloat(styles.top);
+        const leftVal = parseFloat(styles.left);
+        const hasTop = styles.top !== 'auto' && !isNaN(topVal);
+        const hasLeft = styles.left !== 'auto' && !isNaN(leftVal);
+
+        if (pos === 'sticky') {
+          if (hasTop) shiftTopPx = topVal + RULER_SIZE;
+          if (hasLeft) shiftLeftPx = leftVal + RULER_SIZE;
+        } else if (pos === 'fixed') {
+          if (hasTop && rect.bottom > 0 && (rect.top < RULER_SIZE || (topVal >= 0 && topVal <= 80 && rect.height < viewportH * 0.5))) {
+            shiftTopPx = topVal + RULER_SIZE;
+            if (rect.top < RULER_SIZE && rect.bottom >= viewportH - 2) shrinkHeight = true;
+          }
+          if (rect.right > 0 && rect.left < RULER_SIZE) {
+            if (hasLeft) shiftLeftPx = leftVal + RULER_SIZE;
+            if (rect.right >= viewportW - 2) shrinkWidth = true;
+          }
+        } else {
+          if (hasTop && topVal >= 0 && topVal < RULER_SIZE && rect.bottom > 0) {
+            shiftTopPx = topVal + RULER_SIZE;
+          }
+          if (hasLeft && leftVal >= 0 && leftVal < RULER_SIZE && rect.right > 0) {
+            shiftLeftPx = leftVal + RULER_SIZE;
+            if (rect.right >= viewportW - 2) shrinkWidth = true;
+          }
+        }
+
+        if (shiftTopPx === null && shiftLeftPx === null && !shrinkWidth && !shrinkHeight) return;
+
+        toShift.push({ el, pos, shiftTopPx, shiftLeftPx, shrinkWidth, shrinkHeight });
+      };
+
+      for (let i = 0; i < scanRoots.length; i++) {
+        const root = scanRoots[i];
+        if (root && root.isConnected) {
+          walkPageElements(root, inspectCandidate);
+        }
+      }
+
+      // Phase 2 (Writes only): apply all style changes together to avoid layout thrashing
+      for (let i = 0; i < toRestore.length; i++) {
+        const [el, saved] = toRestore[i];
+        restoreInlineProps(el, saved.props);
+        shiftedElements.delete(el);
+      }
+
+      for (let i = 0; i < toShift.length; i++) {
+        const { el, pos, shiftTopPx, shiftLeftPx, shrinkWidth, shrinkHeight } = toShift[i];
+        shiftedElements.set(el, {
+          position: pos,
+          props: saveInlineProps(el, ['top', 'left', 'max-width', 'max-height'])
+        });
+        if (shiftTopPx !== null) el.style.setProperty('top', `${shiftTopPx}px`, 'important');
+        if (shiftLeftPx !== null) el.style.setProperty('left', `${shiftLeftPx}px`, 'important');
+        if (shrinkWidth) el.style.setProperty('max-width', `calc(100% - ${RULER_SIZE}px)`, 'important');
+        if (shrinkHeight) el.style.setProperty('max-height', `calc(100% - ${RULER_SIZE}px)`, 'important');
+      }
+    } finally {
+      if (fixedShiftObserver) fixedShiftObserver.takeRecords();
+      isApplyingPageShift = false;
+    }
+  }
+
+  function scheduleFixedShiftScan() {
+    if (!isPageOffsetApplied || !isActive || fixedShiftTimer !== null) return;
+    fixedShiftTimer = setTimeout(() => {
+      fixedShiftTimer = null;
+      const roots = Array.from(pendingShiftRoots);
+      pendingShiftRoots.clear();
+      shiftFixedAndStickyElements(roots);
+    }, 100);
+  }
+
+  function applyPageOffset() {
+    if (!isTopFrame || isPageOffsetApplied) return;
+    const html = document.documentElement;
+    if (!html) return;
+
+    savedHtmlStyles = saveInlineProps(html, ['padding-top', 'padding-left', 'box-sizing']);
+
+    const htmlComputed = window.getComputedStyle(html);
+    const origPadTop = parseFloat(htmlComputed.paddingTop) || 0;
+    const origPadLeft = parseFloat(htmlComputed.paddingLeft) || 0;
+
+    isApplyingPageShift = true;
+    try {
+      html.style.setProperty('box-sizing', 'border-box', 'important');
+      html.style.setProperty('padding-top', `${origPadTop + RULER_SIZE}px`, 'important');
+      html.style.setProperty('padding-left', `${origPadLeft + RULER_SIZE}px`, 'important');
+    } finally {
+      isApplyingPageShift = false;
+    }
+
+    isPageOffsetApplied = true;
+    shiftFixedAndStickyElements();
+
+    if (!fixedShiftObserver && document.body) {
+      fixedShiftObserver = new MutationObserver((mutations) => {
+        if (isApplyingPageShift || !isPageOffsetApplied) return;
+        let queued = false;
+        for (let i = 0; i < mutations.length; i++) {
+          const m = mutations[i];
+          if (m.type === 'childList') {
+            for (let j = 0; j < m.addedNodes.length; j++) {
+              const node = m.addedNodes[j];
+              if (node.nodeType === 1 && !isOurUI(node)) {
+                pendingShiftRoots.add(node);
+                queued = true;
+              }
+            }
+          } else if (m.type === 'attributes') {
+            const t = m.target;
+            if (t && t.nodeType === 1 && t !== document.body && !isOurUI(t)) {
+              pendingShiftRoots.add(t);
+              queued = true;
+            }
+          }
+        }
+        if (queued) scheduleFixedShiftScan();
+      });
+      fixedShiftObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'style']
+      });
+    }
+  }
+
+  function removePageOffset() {
+    if (!isTopFrame || !isPageOffsetApplied) return;
+
+    if (fixedShiftObserver) {
+      fixedShiftObserver.disconnect();
+      fixedShiftObserver = null;
+    }
+    if (fixedShiftTimer !== null) {
+      clearTimeout(fixedShiftTimer);
+      fixedShiftTimer = null;
+    }
+    pendingShiftRoots.clear();
+
+    isApplyingPageShift = true;
+    try {
+      for (const [el, saved] of shiftedElements.entries()) {
+        if (el.isConnected) restoreInlineProps(el, saved.props);
+      }
+      shiftedElements.clear();
+
+      restoreInlineProps(document.documentElement, savedHtmlStyles);
+      savedHtmlStyles = null;
+    } finally {
+      isApplyingPageShift = false;
+    }
+
+    isPageOffsetApplied = false;
+  }
+
+  function showRulers() {
+    if (!rulersRoot) return;
+    applyPageOffset();
+    lastRulerScrollX = window.scrollX;
+    lastRulerScrollY = window.scrollY;
+    rulersRoot.classList.add('active');
+    updateAllGuidePositions();
+    updateCornerState();
+    drawRulers();
+  }
+
+  function hideRulers() {
+    if (!rulersRoot) return;
+    if (rulerRafId !== null) {
+      cancelAnimationFrame(rulerRafId);
+      rulerRafId = null;
+    }
+    cancelGuideDrag();
+    hideRulerHint();
+    hideGuideBadge();
+    hideGuideSnapBox();
+    hoveredGuide = null;
+    rulerMouseX = null;
+    rulerMouseY = null;
+    rulersRoot.classList.remove('active');
+    removePageOffset();
+  }
+
+  function showRulerHint(orientation, clientX, clientY) {
+    if (!rulerHint) return;
+    if (orientation === 'h') {
+      const docX = Math.round(clientX - RULER_SIZE + window.scrollX);
+      rulerHint.textContent = `Drag ↓ for line · ${docX}px`;
+      rulerHint.classList.add('visible');
+      const hintW = rulerHint.offsetWidth || 120;
+      const left = Math.max(RULER_SIZE + 6, Math.min(clientX + 10, window.innerWidth - hintW - 8));
+      rulerHint.style.left = `${left}px`;
+      rulerHint.style.top = `${RULER_SIZE + 6}px`;
+    } else {
+      const docY = Math.round(clientY - RULER_SIZE + window.scrollY);
+      rulerHint.textContent = `Drag → for line · ${docY}px`;
+      rulerHint.classList.add('visible');
+      const hintH = rulerHint.offsetHeight || 22;
+      const top = Math.max(RULER_SIZE + 6, Math.min(clientY + 10, window.innerHeight - hintH - 8));
+      rulerHint.style.left = `${RULER_SIZE + 6}px`;
+      rulerHint.style.top = `${top}px`;
+    }
+  }
+
+  function hideRulerHint() {
+    if (rulerHint) rulerHint.classList.remove('visible');
+  }
+
+  function showGuideBadge(orientation, pos, clientX, clientY, willRemove, snapLabel) {
+    if (!guideBadge) return;
+    if (willRemove) {
+      guideBadge.textContent = 'Release to remove';
+    } else if (snapLabel) {
+      guideBadge.textContent = `${orientation === 'h' ? 'Y' : 'X'}: ${Math.round(pos)}px · ${snapLabel}`;
+    } else {
+      guideBadge.textContent = `${orientation === 'h' ? 'Y' : 'X'}: ${Math.round(pos)}px`;
+    }
+    guideBadge.classList.toggle('will-remove', !!willRemove);
+    guideBadge.classList.toggle('snapped', !willRemove && !!snapLabel);
+    guideBadge.classList.add('visible');
+
+    const badgeW = guideBadge.offsetWidth || 72;
+    const badgeH = guideBadge.offsetHeight || 22;
+    let left = clientX + 14;
+    let top = clientY + 14;
+
+    if (left + badgeW > window.innerWidth - 8) {
+      left = clientX - badgeW - 14;
+    }
+    if (top + badgeH > window.innerHeight - 8) {
+      top = clientY - badgeH - 14;
+    }
+    left = Math.max(RULER_SIZE + 6, left);
+    top = Math.max(RULER_SIZE + 6, top);
+
+    guideBadge.style.left = `${left}px`;
+    guideBadge.style.top = `${top}px`;
+  }
+
+  function hideGuideBadge() {
+    if (guideBadge) {
+      guideBadge.classList.remove('visible', 'will-remove', 'snapped');
+    }
+  }
+
+  function showGuideSnapBox(target) {
+    if (!guideSnapBox || !target) return;
+    const screenLeft = RULER_SIZE + target.docLeft - window.scrollX;
+    const screenTop = RULER_SIZE + target.docTop - window.scrollY;
+    guideSnapBox.style.setProperty('left', `${screenLeft}px`, 'important');
+    guideSnapBox.style.setProperty('top', `${screenTop}px`, 'important');
+    guideSnapBox.style.setProperty('width', `${target.width}px`, 'important');
+    guideSnapBox.style.setProperty('height', `${target.height}px`, 'important');
+    guideSnapBox.classList.add('visible');
+  }
+
+  function hideGuideSnapBox() {
+    if (guideSnapBox) {
+      guideSnapBox.classList.remove('visible');
+    }
+  }
+
+  function collectGuideSnapTargets(orientation) {
+    const targets = [];
+    if (!document.body) return targets;
+
+    const scrollX = window.scrollX;
+    const scrollY = window.scrollY;
+    const viewW = window.innerWidth;
+    const viewH = window.innerHeight;
+
+    walkPageElements(document.body, (el) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return;
+      if (rect.bottom < RULER_SIZE || rect.top > viewH || rect.right < RULER_SIZE || rect.left > viewW) return;
+
+      const styles = window.getComputedStyle(el);
+      if (styles.display === 'none' || styles.visibility === 'hidden' || styles.opacity === '0') return;
+
+      const docLeft = rect.left - RULER_SIZE + scrollX;
+      const docTop = rect.top - RULER_SIZE + scrollY;
+      const isSelected = (el === clickedTarget);
+
+      if (orientation === 'h') {
+        const perpStart = docLeft;
+        const perpEnd = docLeft + rect.width;
+        targets.push(
+          { pos: Math.round(docTop), type: 'edge', label: 'Top', perpStart, perpEnd, docLeft, docTop, width: rect.width, height: rect.height, isSelected },
+          { pos: Math.round(docTop + rect.height / 2), type: 'center', label: 'Center', perpStart, perpEnd, docLeft, docTop, width: rect.width, height: rect.height, isSelected },
+          { pos: Math.round(docTop + rect.height), type: 'edge', label: 'Bottom', perpStart, perpEnd, docLeft, docTop, width: rect.width, height: rect.height, isSelected }
+        );
+      } else {
+        const perpStart = docTop;
+        const perpEnd = docTop + rect.height;
+        targets.push(
+          { pos: Math.round(docLeft), type: 'edge', label: 'Left', perpStart, perpEnd, docLeft, docTop, width: rect.width, height: rect.height, isSelected },
+          { pos: Math.round(docLeft + rect.width / 2), type: 'center', label: 'Center', perpStart, perpEnd, docLeft, docTop, width: rect.width, height: rect.height, isSelected },
+          { pos: Math.round(docLeft + rect.width), type: 'edge', label: 'Right', perpStart, perpEnd, docLeft, docTop, width: rect.width, height: rect.height, isSelected }
+        );
+      }
+    });
+
+    return targets;
+  }
+
+  function findBestGuideSnap(rawDocPos, cursorPerpDocPos) {
+    let best = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < activeSnapTargets.length; i++) {
+      const t = activeSnapTargets[i];
+      const dist = Math.abs(rawDocPos - t.pos);
+      if (dist > GUIDE_SNAP_THRESHOLD) continue;
+
+      let perpDist = 0;
+      if (cursorPerpDocPos < t.perpStart) {
+        perpDist = t.perpStart - cursorPerpDocPos;
+      } else if (cursorPerpDocPos > t.perpEnd) {
+        perpDist = cursorPerpDocPos - t.perpEnd;
+      }
+
+      // Prefer exact edge hits on elements nearest the cursor (and selected element)
+      const score = dist
+        + (t.type === 'center' ? 1.5 : 0)
+        + Math.min(perpDist / 180, 3.5)
+        - (t.isSelected ? 1.2 : 0);
+
+      if (score < bestScore) {
+        bestScore = score;
+        best = t;
+      }
+    }
+
+    return best;
+  }
+
+  function updateCornerState() {
+    if (!rulerCorner) return;
+    if (guides.length > 0) {
+      rulerCorner.classList.add('has-guides');
+      rulerCorner.title = `${guides.length} guide${guides.length > 1 ? 's' : ''} — right-click to clear all`;
+    } else {
+      rulerCorner.classList.remove('has-guides');
+      rulerCorner.title = 'Rulers (px)';
+    }
+  }
+
+  function createGuide(orientation, docPos) {
+    const id = nextGuideId++;
+    const el = document.createElement('div');
+    el.className = `css-inspector-guide css-inspector-guide-${orientation}`;
+    el.dataset.guideId = String(id);
+    el.title = 'Drag to move · Right-click to remove';
+
+    const guide = { id, orientation, pos: Math.round(docPos), el };
+    guides.push(guide);
+    guidesContainer.appendChild(el);
+    updateGuideElementPosition(guide);
+    updateCornerState();
+
+    el.addEventListener('mouseenter', (e) => {
+      if (!isActive || draggingGuide) return;
+      hoveredGuide = guide;
+      if (!clickedTarget && overlay) overlay.classList.remove('active');
+      showGuideBadge(guide.orientation, guide.pos, e.clientX, e.clientY, false);
+    });
+
+    el.addEventListener('mousemove', (e) => {
+      if (!isActive || draggingGuide) return;
+      hoveredGuide = guide;
+      rulerMouseX = e.clientX;
+      rulerMouseY = e.clientY;
+      showGuideBadge(guide.orientation, guide.pos, e.clientX, e.clientY, false);
+      scheduleRulerRedraw();
+    });
+
+    el.addEventListener('mouseleave', () => {
+      if (hoveredGuide === guide) hoveredGuide = null;
+      if (!draggingGuide) hideGuideBadge();
+    });
+
+    el.addEventListener('mousedown', (e) => {
+      if (!isActive || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      startGuideDrag(guide, false, e);
+    });
+
+    scheduleRulerRedraw();
+    return guide;
+  }
+
+  function removeGuide(guideId) {
+    const idx = guides.findIndex(g => g.id === guideId);
+    if (idx === -1) return false;
+    const [removed] = guides.splice(idx, 1);
+    if (removed.el && removed.el.parentNode) {
+      removed.el.parentNode.removeChild(removed.el);
+    }
+    if (hoveredGuide && hoveredGuide.id === guideId) {
+      hoveredGuide = null;
+      hideGuideBadge();
+    }
+    updateCornerState();
+    scheduleRulerRedraw();
+    return true;
+  }
+
+  function clearAllGuides() {
+    while (guides.length > 0) {
+      const g = guides.pop();
+      if (g.el && g.el.parentNode) {
+        g.el.parentNode.removeChild(g.el);
+      }
+    }
+    hoveredGuide = null;
+    hideGuideBadge();
+    updateCornerState();
+    scheduleRulerRedraw();
+  }
+
+  function updateGuideElementPosition(guide) {
+    if (!guide || !guide.el) return;
+    const screenPos = guide.orientation === 'h'
+      ? (RULER_SIZE + guide.pos - window.scrollY)
+      : (RULER_SIZE + guide.pos - window.scrollX);
+
+    if (guide.orientation === 'h') {
+      guide.el.style.setProperty('top', `${screenPos}px`, 'important');
+    } else {
+      guide.el.style.setProperty('left', `${screenPos}px`, 'important');
+    }
+
+    const isBeingDragged = draggingGuide && draggingGuide.guide === guide;
+    if (screenPos < RULER_SIZE && !isBeingDragged) {
+      guide.el.style.setProperty('display', 'none', 'important');
+    } else {
+      guide.el.style.setProperty('display', 'block', 'important');
+    }
+  }
+
+  function updateAllGuidePositions() {
+    for (let i = 0; i < guides.length; i++) {
+      updateGuideElementPosition(guides[i]);
+    }
+  }
+
+  function startGuideDrag(guide, isNew, e) {
+    draggingGuide = {
+      guide,
+      isNew,
+      originalPos: guide.pos,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      moved: false
+    };
+    activeSnapTargets = collectGuideSnapTargets(guide.orientation);
+    guide.el.classList.add('dragging');
+    document.body.classList.add(
+      guide.orientation === 'h' ? 'css-inspector-dragging-guide-h' : 'css-inspector-dragging-guide-v'
+    );
+    const screenPos = guide.orientation === 'h' ? e.clientY : e.clientX;
+    const willRemove = screenPos < RULER_SIZE;
+    guide.el.classList.toggle('will-remove', willRemove);
+    showGuideBadge(guide.orientation, guide.pos, e.clientX, e.clientY, willRemove, null);
+    scheduleRulerRedraw();
+  }
+
+  function handleGuideDragMove(e) {
+    if (!draggingGuide) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const { guide } = draggingGuide;
+    rulerMouseX = e.clientX;
+    rulerMouseY = e.clientY;
+
+    if (Math.abs(e.clientX - draggingGuide.startClientX) > 3 ||
+        Math.abs(e.clientY - draggingGuide.startClientY) > 3) {
+      draggingGuide.moved = true;
+    }
+
+    const scrollOffset = guide.orientation === 'h' ? window.scrollY : window.scrollX;
+    const clientPos = guide.orientation === 'h' ? e.clientY : e.clientX;
+    let docPos = Math.round(clientPos - RULER_SIZE + scrollOffset);
+    let snappedTarget = null;
+
+    if (clientPos >= RULER_SIZE) {
+      if (e.shiftKey) {
+        docPos = Math.round(docPos / 10) * 10;
+      } else if (!e.altKey) {
+        const cursorPerpDocPos = guide.orientation === 'h'
+          ? (e.clientX - RULER_SIZE + window.scrollX)
+          : (e.clientY - RULER_SIZE + window.scrollY);
+        snappedTarget = findBestGuideSnap(docPos, cursorPerpDocPos);
+        if (snappedTarget) {
+          docPos = snappedTarget.pos;
+        }
+      }
+    }
+
+    guide.pos = docPos;
+    updateGuideElementPosition(guide);
+
+    const screenPos = RULER_SIZE + guide.pos - scrollOffset;
+    const willRemove = clientPos < RULER_SIZE || screenPos < RULER_SIZE;
+    guide.el.classList.toggle('will-remove', willRemove);
+    guide.el.classList.toggle('snapped', !willRemove && !!snappedTarget);
+
+    if (!willRemove && snappedTarget) {
+      showGuideSnapBox(snappedTarget);
+    } else {
+      hideGuideSnapBox();
+    }
+
+    showGuideBadge(guide.orientation, guide.pos, e.clientX, e.clientY, willRemove, snappedTarget ? snappedTarget.label : null);
+    scheduleRulerRedraw();
+  }
+
+  function endGuideDragCleanup(guide) {
+    draggingGuide = null;
+    activeSnapTargets = [];
+    guide.el.classList.remove('dragging', 'will-remove', 'snapped');
+    document.body.classList.remove('css-inspector-dragging-guide-h', 'css-inspector-dragging-guide-v');
+    hideGuideBadge();
+    hideGuideSnapBox();
+  }
+
+  function handleGuideDragEnd(e) {
+    if (!draggingGuide) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const { guide, isNew, moved } = draggingGuide;
+    endGuideDragCleanup(guide);
+
+    suppressNextClick = true;
+    setTimeout(() => { suppressNextClick = false; }, 120);
+
+    const scrollOffset = guide.orientation === 'h' ? window.scrollY : window.scrollX;
+    const screenPos = RULER_SIZE + guide.pos - scrollOffset;
+
+    if (screenPos < RULER_SIZE) {
+      removeGuide(guide.id);
+      if (!isNew) {
+        showToast('Guide line removed');
+      } else if (!moved) {
+        showToast('Drag from ruler onto screen to add a guide');
+      }
+    } else {
+      updateGuideElementPosition(guide);
+    }
+
+    scheduleRulerRedraw();
+  }
+
+  function cancelGuideDrag() {
+    if (!draggingGuide) return;
+    const { guide, isNew, originalPos } = draggingGuide;
+    endGuideDragCleanup(guide);
+
+    if (isNew) {
+      removeGuide(guide.id);
+    } else {
+      guide.pos = originalPos;
+      updateGuideElementPosition(guide);
+    }
+    scheduleRulerRedraw();
+  }
+
+  function scheduleRulerRedraw() {
+    if (!isTopFrame || !isActive || rulerRafId !== null) return;
+    rulerRafId = requestAnimationFrame(() => {
+      rulerRafId = null;
+      drawRulers();
+    });
+  }
+
+  function drawSingleRuler(canvas, ctx, width, height, scrollOffset, isHorizontal) {
+    if (!canvas || !ctx || width <= 0 || height <= 0) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const span = isHorizontal ? width : height;
+    const thickness = isHorizontal ? height : width;
+    const startDoc = Math.floor(scrollOffset / 10) * 10;
+    const endDoc = scrollOffset + span + 10;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, width, height);
+
+    // Batch tick strokes by tier (minor / mid / major) for fast rendering
+    const tiers = [
+      { color: 'rgba(156, 163, 175, 0.55)', offset: 14, positions: [] },
+      { color: 'rgba(107, 114, 128, 0.5)', offset: 10, positions: [] },
+      { color: 'rgba(107, 114, 128, 0.7)', offset: 4, positions: [] }
+    ];
+    const majorLabels = [];
+
+    for (let docPos = startDoc; docPos <= endDoc; docPos += 10) {
+      const c = Math.round(docPos - scrollOffset) + 0.5;
+      if (c < -1 || c > span + 1) continue;
+
+      if (docPos % 100 === 0) {
+        tiers[2].positions.push(c);
+        majorLabels.push([c, String(docPos)]);
+      } else if (docPos % 50 === 0) {
+        tiers[1].positions.push(c);
+      } else {
+        tiers[0].positions.push(c);
+      }
+    }
+
+    ctx.lineWidth = 1;
+    for (let t = 0; t < tiers.length; t++) {
+      const { color, offset, positions } = tiers[t];
+      if (positions.length === 0) continue;
+      ctx.beginPath();
+      ctx.strokeStyle = color;
+      for (let i = 0; i < positions.length; i++) {
+        const c = positions[i];
+        if (isHorizontal) {
+          ctx.moveTo(c, offset);
+          ctx.lineTo(c, thickness);
+        } else {
+          ctx.moveTo(offset, c);
+          ctx.lineTo(thickness, c);
+        }
+      }
+      ctx.stroke();
+    }
+
+    // Draw major tick labels
+    ctx.font = '500 9px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = '#6b7280';
+    ctx.textBaseline = 'top';
+    ctx.textAlign = isHorizontal ? 'left' : 'right';
+    for (let i = 0; i < majorLabels.length; i++) {
+      const [c, label] = majorLabels[i];
+      if (isHorizontal) {
+        ctx.fillText(label, c + 3, 2);
+      } else {
+        ctx.save();
+        ctx.translate(2, c + 3);
+        ctx.rotate(-Math.PI / 2);
+        ctx.fillText(label, 0, 0);
+        ctx.restore();
+      }
+    }
+
+    // Draw placed guide markers on the perpendicular ruler
+    const markerOrientation = isHorizontal ? 'v' : 'h';
+    ctx.beginPath();
+    ctx.strokeStyle = '#ff3311';
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < guides.length; i++) {
+      const g = guides[i];
+      if (g.orientation !== markerOrientation) continue;
+      const pos = Math.round(g.pos - scrollOffset) + 0.5;
+      if (pos < 0 || pos > span) continue;
+      if (isHorizontal) {
+        ctx.moveTo(pos, 0);
+        ctx.lineTo(pos, thickness);
+      } else {
+        ctx.moveTo(0, pos);
+        ctx.lineTo(thickness, pos);
+      }
+    }
+    ctx.stroke();
+
+    // Draw live cursor hairline
+    const mousePos = isHorizontal ? rulerMouseX : rulerMouseY;
+    if (mousePos !== null && mousePos >= RULER_SIZE) {
+      const m = Math.round(mousePos - RULER_SIZE) + 0.5;
+      ctx.beginPath();
+      ctx.strokeStyle = 'rgba(37, 99, 235, 0.85)';
+      ctx.lineWidth = 1;
+      if (isHorizontal) {
+        ctx.moveTo(m, 0);
+        ctx.lineTo(m, thickness);
+      } else {
+        ctx.moveTo(0, m);
+        ctx.lineTo(thickness, m);
+      }
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawRulers() {
+    if (!isTopFrame || !isActive || !rulerTopCanvas || !rulerLeftCanvas) return;
+
+    const topW = rulerTop ? rulerTop.clientWidth : Math.max(0, window.innerWidth - RULER_SIZE);
+    const topH = rulerTop ? rulerTop.clientHeight : (RULER_SIZE - 1);
+    const leftW = rulerLeft ? rulerLeft.clientWidth : (RULER_SIZE - 1);
+    const leftH = rulerLeft ? rulerLeft.clientHeight : Math.max(0, window.innerHeight - RULER_SIZE);
+
+    drawSingleRuler(rulerTopCanvas, rulerTopCtx, topW, topH, window.scrollX, true);
+    drawSingleRuler(rulerLeftCanvas, rulerLeftCtx, leftW, leftH, window.scrollY, false);
   }
 
   // Message Listener

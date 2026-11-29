@@ -1,5 +1,4 @@
 /* CSS Inspector - Content Script Styles */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 
 :root {
   --css-inspector-bg: rgba(255, 255, 255, 0.95); /* White glass */
@@ -306,11 +305,6 @@
 .css-inspector-olabel.visible {
   opacity: 1 !important;
   display: inline-flex !important;
-}
-
-/* Clicked/Selected Overlay — hidden, using box model overlay instead */
-#css-inspector-clicked-overlay {
-  display: none !important;
 }
 
 /* Active State Cursor */
@@ -885,27 +879,12 @@ body.css-inspector-mode-active * {
 }
 
 /* Distance Label */
-.css-inspector-measure-label-bg {
-  /* Fill set dynamically to match line color */
-}
-
 .css-inspector-measure-label {
   fill: #ffffff !important;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
   font-size: 13px !important;
   font-weight: 600 !important;
   letter-spacing: 0px !important;
-}
-
-/* Overlap Text */
-.css-inspector-measure-text-overlap {
-  fill: #ff3311 !important;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-  font-size: 13px !important;
-  font-weight: 600 !important;
-  paint-order: stroke !important;
-  stroke: #ffffff !important;
-  stroke-width: 3px !important;
 }
 
 /* Animation Controls */
@@ -943,4 +922,329 @@ body.css-inspector-mode-active * {
 .css-inspector-anim-btn.paused:hover {
   background: #fde68a !important;
   color: #78350f !important;
+}
+
+/* ── Figma-Style Canvas Rulers & Guide Lines ── */
+
+#css-inspector-rulers-root {
+  all: initial;
+  position: fixed !important;
+  inset: 0 !important;
+  pointer-events: none !important;
+  z-index: 2147483646 !important;
+  display: none !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+#css-inspector-rulers-root.active {
+  display: block !important;
+}
+
+#css-inspector-rulers-root * {
+  box-sizing: border-box !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+/* Corner Square */
+#css-inspector-rulers-root #css-inspector-ruler-corner {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 20px !important;
+  height: 20px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: rgba(249, 250, 251, 0.96) !important;
+  border-right: 1px solid rgba(0, 0, 0, 0.14) !important;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.14) !important;
+  backdrop-filter: blur(8px) !important;
+  -webkit-backdrop-filter: blur(8px) !important;
+  z-index: 4 !important;
+  pointer-events: auto !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-size: 8.5px !important;
+  font-weight: 600 !important;
+  color: #6b7280 !important;
+  letter-spacing: -0.2px !important;
+  line-height: 1 !important;
+}
+
+body.css-inspector-mode-active #css-inspector-rulers-root #css-inspector-ruler-corner {
+  cursor: default !important;
+}
+
+body.css-inspector-mode-active #css-inspector-rulers-root #css-inspector-ruler-corner.has-guides {
+  cursor: pointer !important;
+  color: #ff3311 !important;
+}
+
+#css-inspector-rulers-root #css-inspector-ruler-corner.has-guides:hover {
+  background: rgba(255, 51, 17, 0.1) !important;
+}
+
+/* Top & Left Rulers */
+#css-inspector-rulers-root #css-inspector-ruler-top,
+#css-inspector-rulers-root #css-inspector-ruler-left {
+  position: fixed !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: rgba(249, 250, 251, 0.96) !important;
+  backdrop-filter: blur(8px) !important;
+  -webkit-backdrop-filter: blur(8px) !important;
+  z-index: 3 !important;
+  pointer-events: auto !important;
+  overflow: hidden !important;
+  transition: background-color 0.12s ease !important;
+}
+
+#css-inspector-rulers-root #css-inspector-ruler-top {
+  top: 0 !important;
+  left: 20px !important;
+  right: 0 !important;
+  height: 20px !important;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.14) !important;
+}
+
+#css-inspector-rulers-root #css-inspector-ruler-left {
+  top: 20px !important;
+  left: 0 !important;
+  bottom: 0 !important;
+  width: 20px !important;
+  border-right: 1px solid rgba(0, 0, 0, 0.14) !important;
+}
+
+#css-inspector-rulers-root #css-inspector-ruler-top:hover,
+#css-inspector-rulers-root #css-inspector-ruler-left:hover {
+  background: rgba(241, 245, 249, 0.98) !important;
+}
+
+#css-inspector-rulers-root #css-inspector-ruler-top::after {
+  content: "" !important;
+  position: absolute !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  height: 2px !important;
+  background: #ff3311 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.12s ease !important;
+}
+
+#css-inspector-rulers-root #css-inspector-ruler-top:hover::after {
+  opacity: 0.75 !important;
+}
+
+#css-inspector-rulers-root #css-inspector-ruler-left::after {
+  content: "" !important;
+  position: absolute !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  right: 0 !important;
+  width: 2px !important;
+  background: #ff3311 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.12s ease !important;
+}
+
+#css-inspector-rulers-root #css-inspector-ruler-left:hover::after {
+  opacity: 0.75 !important;
+}
+
+body.css-inspector-mode-active #css-inspector-rulers-root #css-inspector-ruler-top,
+body.css-inspector-mode-active #css-inspector-rulers-root #css-inspector-ruler-top * {
+  cursor: ns-resize !important;
+}
+
+body.css-inspector-mode-active #css-inspector-rulers-root #css-inspector-ruler-left,
+body.css-inspector-mode-active #css-inspector-rulers-root #css-inspector-ruler-left * {
+  cursor: ew-resize !important;
+}
+
+#css-inspector-rulers-root .css-inspector-ruler-canvas {
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  pointer-events: none !important;
+}
+
+/* Hover Hint Pill on Ruler */
+#css-inspector-rulers-root #css-inspector-ruler-hint {
+  position: fixed !important;
+  z-index: 6 !important;
+  pointer-events: none !important;
+  display: none !important;
+  align-items: center !important;
+  justify-content: center !important;
+  margin: 0 !important;
+  padding: 2px 7px !important;
+  border-radius: 4px !important;
+  background: #111827 !important;
+  color: #ffffff !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-size: 10.5px !important;
+  font-weight: 600 !important;
+  line-height: 1.3 !important;
+  white-space: nowrap !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24) !important;
+  letter-spacing: 0.1px !important;
+}
+
+#css-inspector-rulers-root #css-inspector-ruler-hint.visible {
+  display: inline-flex !important;
+}
+
+/* Guides Layer */
+#css-inspector-rulers-root #css-inspector-guides-container {
+  position: fixed !important;
+  inset: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  pointer-events: none !important;
+  z-index: 1 !important;
+  overflow: hidden !important;
+}
+
+/* Individual Guide Line (expanded hit area with centered 1px visual line) */
+#css-inspector-rulers-root .css-inspector-guide {
+  position: fixed !important;
+  pointer-events: auto !important;
+  background: transparent !important;
+  padding: 0 !important;
+  z-index: 2 !important;
+}
+
+#css-inspector-rulers-root .css-inspector-guide-h {
+  left: 20px !important;
+  right: 0 !important;
+  height: 11px !important;
+  margin: -5px 0 0 0 !important;
+}
+
+#css-inspector-rulers-root .css-inspector-guide-v {
+  top: 20px !important;
+  bottom: 0 !important;
+  width: 11px !important;
+  margin: 0 0 0 -5px !important;
+}
+
+#css-inspector-rulers-root .css-inspector-guide::after {
+  content: "" !important;
+  position: absolute !important;
+  background: #ff3311 !important;
+  pointer-events: none !important;
+  transition: background-color 0.1s ease, box-shadow 0.1s ease !important;
+}
+
+#css-inspector-rulers-root .css-inspector-guide-h::after {
+  left: 0 !important;
+  right: 0 !important;
+  top: 5px !important;
+  height: 1px !important;
+}
+
+#css-inspector-rulers-root .css-inspector-guide-v::after {
+  top: 0 !important;
+  bottom: 0 !important;
+  left: 5px !important;
+  width: 1px !important;
+}
+
+#css-inspector-rulers-root .css-inspector-guide:hover::after,
+#css-inspector-rulers-root .css-inspector-guide.dragging::after {
+  background: #e11d48 !important;
+  box-shadow: 0 0 0 1px rgba(255, 51, 17, 0.35) !important;
+}
+
+#css-inspector-rulers-root .css-inspector-guide.will-remove::after {
+  background: #9ca3af !important;
+  opacity: 0.5 !important;
+}
+
+body.css-inspector-mode-active #css-inspector-rulers-root .css-inspector-guide-h,
+body.css-inspector-mode-active #css-inspector-rulers-root .css-inspector-guide-h * {
+  cursor: ns-resize !important;
+}
+
+body.css-inspector-mode-active #css-inspector-rulers-root .css-inspector-guide-v,
+body.css-inspector-mode-active #css-inspector-rulers-root .css-inspector-guide-v * {
+  cursor: ew-resize !important;
+}
+
+/* Global Drag Cursors while Dragging a Guide */
+body.css-inspector-mode-active.css-inspector-dragging-guide-h,
+body.css-inspector-mode-active.css-inspector-dragging-guide-h * {
+  cursor: ns-resize !important;
+}
+
+body.css-inspector-mode-active.css-inspector-dragging-guide-v,
+body.css-inspector-mode-active.css-inspector-dragging-guide-v * {
+  cursor: ew-resize !important;
+}
+
+/* Floating Guide Coordinate Pill */
+#css-inspector-rulers-root #css-inspector-guide-badge {
+  position: fixed !important;
+  z-index: 6 !important;
+  pointer-events: none !important;
+  display: none !important;
+  align-items: center !important;
+  justify-content: center !important;
+  margin: 0 !important;
+  padding: 2px 7px !important;
+  border-radius: 4px !important;
+  background: #ff3311 !important;
+  color: #ffffff !important;
+  font-family: 'Inter', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  line-height: 1.3 !important;
+  white-space: nowrap !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28) !important;
+  letter-spacing: 0.1px !important;
+}
+
+#css-inspector-rulers-root #css-inspector-guide-badge.visible {
+  display: inline-flex !important;
+}
+
+#css-inspector-rulers-root #css-inspector-guide-badge.will-remove {
+  background: #6b7280 !important;
+}
+
+#css-inspector-rulers-root #css-inspector-guide-badge.snapped {
+  background: #d946ef !important;
+}
+
+#css-inspector-rulers-root .css-inspector-guide.snapped::after {
+  background: #d946ef !important;
+  box-shadow: 0 0 0 1px rgba(217, 70, 239, 0.35) !important;
+}
+
+/* Snapped Element Visual Highlight */
+#css-inspector-rulers-root #css-inspector-guide-snap-box {
+  position: fixed !important;
+  pointer-events: none !important;
+  display: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  z-index: 1 !important;
+  border: 1px dashed rgba(217, 70, 239, 0.85) !important;
+  background: rgba(217, 70, 239, 0.06) !important;
+  border-radius: 2px !important;
+}
+
+#css-inspector-rulers-root #css-inspector-guide-snap-box.visible {
+  display: block !important;
 }
