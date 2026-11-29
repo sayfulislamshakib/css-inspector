@@ -40,10 +40,13 @@ if (!window.cssInspectorInjected) {
   let guidesContainer = null;
   let guideBadge = null;
   let guideSnapBox = null;
+  let guideMeasureSvg = null;
+  let guideMeasureLabels = null;
   const guides = [];
   let nextGuideId = 1;
   let draggingGuide = null;
   let hoveredGuide = null;
+  let isAltPressed = false;
   let activeSnapTargets = [];
   const GUIDE_SNAP_THRESHOLD = 6;
   const GUIDE_IGNORED_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'META', 'LINK', 'HEAD', 'TITLE', 'BR', 'WBR']);
@@ -732,10 +735,17 @@ if (!window.cssInspectorInjected) {
       // ── Built-in keyboard shortcuts (only when inspector is active) ──
       if (!isActive) return;
 
-      // Instant Alt-key measuring when Alt is pressed (skip while dragging a guide line)
+      // Instant Alt-key measuring when Alt is pressed
       if (e.key === 'Alt') {
         e.preventDefault();
+        isAltPressed = true;
         if (draggingGuide) return;
+        if (isTopFrame && hoveredGuide) {
+          if (isMeasuring && !isMeasureLocked) clearMeasurement();
+          hideGuideBadge();
+          renderGuideDistances(hoveredGuide, lastMouseX, lastMouseY);
+          return;
+        }
         const hoveredEl = getElementUnderCursor();
         if (hoveredEl) {
           if (clickedTarget && hoveredEl !== clickedTarget) {
@@ -774,7 +784,11 @@ if (!window.cssInspectorInjected) {
 
     document.addEventListener('keyup', (e) => {
       if (e.key === 'Alt') {
+        isAltPressed = false;
         if (isActive) e.preventDefault();
+        if (isTopFrame) {
+          clearGuideDistances();
+        }
         if (!isMeasureLocked && !isMeasurementEnabled) {
           clearMeasurement();
         }
@@ -867,6 +881,9 @@ if (!window.cssInspectorInjected) {
       lastRulerScrollY = window.scrollY;
       updateAllGuidePositions();
       scheduleRulerRedraw();
+      if (hoveredGuide && isAltPressed) {
+        renderGuideDistances(hoveredGuide, lastMouseX, lastMouseY);
+      }
     }
 
     // Update measurement overlays on scroll
@@ -3729,6 +3746,14 @@ if (!window.cssInspectorInjected) {
     guideSnapBox.id = 'css-inspector-guide-snap-box';
     rulersRoot.appendChild(guideSnapBox);
 
+    guideMeasureSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    guideMeasureSvg.id = 'css-inspector-guide-measure-svg';
+    rulersRoot.appendChild(guideMeasureSvg);
+
+    guideMeasureLabels = document.createElement('div');
+    guideMeasureLabels.id = 'css-inspector-guide-measure-labels';
+    rulersRoot.appendChild(guideMeasureLabels);
+
     document.body.appendChild(rulersRoot);
 
     // Bind hover & drag-to-create handlers for both rulers
@@ -3813,8 +3838,10 @@ if (!window.cssInspectorInjected) {
       scheduleRulerRedraw();
     }, { passive: true });
 
-    // Cancel any active guide drag if the window loses focus
+    // Cancel any active guide drag or Alt state if the window loses focus
     window.addEventListener('blur', () => {
+      isAltPressed = false;
+      clearGuideDistances();
       if (draggingGuide) cancelGuideDrag();
     });
   }
@@ -4107,7 +4134,9 @@ if (!window.cssInspectorInjected) {
       cancelAnimationFrame(rulerRafId);
       rulerRafId = null;
     }
+    isAltPressed = false;
     cancelGuideDrag();
+    clearGuideDistances();
     hideRulerHint();
     hideGuideBadge();
     hideGuideSnapBox();
@@ -4148,9 +4177,9 @@ if (!window.cssInspectorInjected) {
     if (willRemove) {
       guideBadge.textContent = 'Release to remove';
     } else if (snapLabel) {
-      guideBadge.textContent = `${orientation === 'h' ? 'Y' : 'X'}: ${Math.round(pos)}px · ${snapLabel}`;
+      guideBadge.textContent = `${Math.round(pos)}px · ${snapLabel}`;
     } else {
-      guideBadge.textContent = `${orientation === 'h' ? 'Y' : 'X'}: ${Math.round(pos)}px`;
+      guideBadge.textContent = `${Math.round(pos)}px`;
     }
     guideBadge.classList.toggle('will-remove', !!willRemove);
     guideBadge.classList.toggle('snapped', !willRemove && !!snapLabel);
@@ -4194,6 +4223,165 @@ if (!window.cssInspectorInjected) {
   function hideGuideSnapBox() {
     if (guideSnapBox) {
       guideSnapBox.classList.remove('visible');
+    }
+  }
+
+  function clearGuideDistances() {
+    if (guideMeasureSvg) {
+      guideMeasureSvg.innerHTML = '';
+      guideMeasureSvg.classList.remove('active');
+    }
+    if (guideMeasureLabels) {
+      guideMeasureLabels.innerHTML = '';
+      guideMeasureLabels.classList.remove('active');
+    }
+  }
+
+  function renderGuideDistances(activeGuide, cursorX, cursorY) {
+    if (!guideMeasureSvg || !guideMeasureLabels || !activeGuide || !isActive) return;
+
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const isH = activeGuide.orientation === 'h';
+    const scrollOffset = isH ? window.scrollY : window.scrollX;
+    const viewMainMax = isH ? window.innerHeight : window.innerWidth;
+    const viewCrossMax = isH ? window.innerWidth : window.innerHeight;
+    const rawCross = isH ? cursorX : cursorY;
+    const crossPos = Math.round(Math.max(RULER_SIZE + 28, Math.min(rawCross || (viewCrossMax / 2), viewCrossMax - 28))) + 0.5;
+
+    const sameAxis = guides
+      .filter(g => g.orientation === activeGuide.orientation)
+      .sort((a, b) => a.pos - b.pos);
+
+    const segments = [];
+    if (sameAxis.length === 1) {
+      const g = sameAxis[0];
+      const gScreen = RULER_SIZE + g.pos - scrollOffset;
+      if (g.pos > 0) {
+        segments.push({ startScreen: RULER_SIZE, endScreen: gScreen, dist: Math.round(g.pos), isPrimary: true });
+      }
+      const distToEdge = Math.round(viewMainMax - gScreen);
+      if (distToEdge > 0) {
+        segments.push({ startScreen: gScreen, endScreen: viewMainMax, dist: distToEdge, isPrimary: true });
+      }
+    } else {
+      for (let i = 0; i < sameAxis.length - 1; i++) {
+        const a = sameAxis[i];
+        const b = sameAxis[i + 1];
+        const dist = Math.round(b.pos - a.pos);
+        if (dist <= 0) continue;
+        const startScreen = RULER_SIZE + a.pos - scrollOffset;
+        const endScreen = RULER_SIZE + b.pos - scrollOffset;
+        const isPrimary = (a.id === activeGuide.id || b.id === activeGuide.id);
+        segments.push({ startScreen, endScreen, dist, isPrimary });
+      }
+    }
+
+    guideMeasureSvg.innerHTML = '';
+    guideMeasureLabels.innerHTML = '';
+    if (segments.length === 0) {
+      guideMeasureSvg.classList.remove('active');
+      guideMeasureLabels.classList.remove('active');
+      return;
+    }
+
+    const svgFragment = document.createDocumentFragment();
+    const labelItems = [];
+
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (seg.endScreen <= RULER_SIZE || seg.startScreen >= viewMainMax) continue;
+
+      const drawStart = Math.max(RULER_SIZE, seg.startScreen) + 0.5;
+      const drawEnd = Math.min(viewMainMax, seg.endScreen) + 0.5;
+      const drawSpan = drawEnd - drawStart;
+      if (drawSpan <= 0) continue;
+
+      const color = seg.isPrimary ? '#ff3311' : 'rgba(255, 51, 17, 0.78)';
+      const group = document.createElementNS(svgNS, 'g');
+
+      // Main measurement line
+      const line = document.createElementNS(svgNS, 'line');
+      line.setAttribute('stroke', color);
+      line.setAttribute('stroke-width', '1.5');
+      if (isH) {
+        line.setAttribute('x1', crossPos);
+        line.setAttribute('y1', drawStart);
+        line.setAttribute('x2', crossPos);
+        line.setAttribute('y2', drawEnd);
+      } else {
+        line.setAttribute('x1', drawStart);
+        line.setAttribute('y1', crossPos);
+        line.setAttribute('x2', drawEnd);
+        line.setAttribute('y2', crossPos);
+      }
+      group.appendChild(line);
+
+      // End caps at non-clipped ends
+      const capCoords = [];
+      if (seg.startScreen >= RULER_SIZE) capCoords.push(drawStart);
+      if (seg.endScreen <= viewMainMax) capCoords.push(drawEnd);
+      for (let c = 0; c < capCoords.length; c++) {
+        const cap = document.createElementNS(svgNS, 'line');
+        cap.setAttribute('stroke', color);
+        cap.setAttribute('stroke-width', '1.5');
+        if (isH) {
+          cap.setAttribute('x1', crossPos - 5);
+          cap.setAttribute('y1', capCoords[c]);
+          cap.setAttribute('x2', crossPos + 5);
+          cap.setAttribute('y2', capCoords[c]);
+        } else {
+          cap.setAttribute('x1', capCoords[c]);
+          cap.setAttribute('y1', crossPos - 5);
+          cap.setAttribute('x2', capCoords[c]);
+          cap.setAttribute('y2', crossPos + 5);
+        }
+        group.appendChild(cap);
+      }
+
+      svgFragment.appendChild(group);
+
+      const pill = document.createElement('span');
+      pill.className = seg.isPrimary
+        ? 'css-inspector-guide-measure-pill'
+        : 'css-inspector-guide-measure-pill secondary';
+      pill.textContent = `${seg.dist}px`;
+      guideMeasureLabels.appendChild(pill);
+      labelItems.push({ pill, drawStart, drawEnd, drawSpan });
+    }
+
+    guideMeasureSvg.appendChild(svgFragment);
+    guideMeasureSvg.classList.add('active');
+    guideMeasureLabels.classList.add('active');
+
+    // Measure exact rendered pill sizes, then center each pill precisely on its line segment
+    let narrowIndex = 0;
+    for (let i = 0; i < labelItems.length; i++) {
+      const { pill, drawStart, drawEnd, drawSpan } = labelItems[i];
+      const badgeW = pill.offsetWidth || 40;
+      const badgeH = pill.offsetHeight || 19;
+      const mid = (drawStart + drawEnd) / 2;
+
+      let centerX = isH ? crossPos : mid;
+      let centerY = isH ? mid : crossPos;
+
+      // Offset cleanly if the gap between lines is too narrow to hold the pill inline
+      if (isH && drawSpan < badgeH + 8) {
+        const side = (narrowIndex++ % 2 === 0) ? 1 : -1;
+        centerX = crossPos + side * (badgeW / 2 + 12);
+        if (centerX + badgeW / 2 > window.innerWidth - 6) centerX = crossPos - (badgeW / 2 + 12);
+        if (centerX - badgeW / 2 < RULER_SIZE + 6) centerX = crossPos + (badgeW / 2 + 12);
+      } else if (!isH && drawSpan < badgeW + 10) {
+        const side = (narrowIndex++ % 2 === 0) ? -1 : 1;
+        centerY = crossPos + side * (badgeH / 2 + 10);
+        if (centerY - badgeH / 2 < RULER_SIZE + 6) centerY = crossPos + (badgeH / 2 + 10);
+        if (centerY + badgeH / 2 > window.innerHeight - 6) centerY = crossPos - (badgeH / 2 + 10);
+      }
+
+      centerX = Math.max(RULER_SIZE + badgeW / 2 + 4, Math.min(centerX, window.innerWidth - badgeW / 2 - 4));
+      centerY = Math.max(RULER_SIZE + badgeH / 2 + 4, Math.min(centerY, window.innerHeight - badgeH / 2 - 4));
+
+      pill.style.setProperty('left', `${centerX}px`, 'important');
+      pill.style.setProperty('top', `${centerY}px`, 'important');
     }
   }
 
@@ -4298,28 +4486,45 @@ if (!window.cssInspectorInjected) {
     el.addEventListener('mouseenter', (e) => {
       if (!isActive || draggingGuide) return;
       hoveredGuide = guide;
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+      isAltPressed = e.altKey;
       if (!clickedTarget && overlay) overlay.classList.remove('active');
-      showGuideBadge(guide.orientation, guide.pos, e.clientX, e.clientY, false);
+      if (e.altKey) {
+        if (isMeasuring && !isMeasureLocked) clearMeasurement();
+        renderGuideDistances(guide, e.clientX, e.clientY);
+      } else {
+        clearGuideDistances();
+      }
     });
 
     el.addEventListener('mousemove', (e) => {
       if (!isActive || draggingGuide) return;
       hoveredGuide = guide;
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+      isAltPressed = e.altKey;
       rulerMouseX = e.clientX;
       rulerMouseY = e.clientY;
-      showGuideBadge(guide.orientation, guide.pos, e.clientX, e.clientY, false);
+      if (e.altKey) {
+        if (isMeasuring && !isMeasureLocked) clearMeasurement();
+        renderGuideDistances(guide, e.clientX, e.clientY);
+      } else {
+        clearGuideDistances();
+      }
       scheduleRulerRedraw();
     });
 
     el.addEventListener('mouseleave', () => {
       if (hoveredGuide === guide) hoveredGuide = null;
-      if (!draggingGuide) hideGuideBadge();
+      clearGuideDistances();
     });
 
     el.addEventListener('mousedown', (e) => {
       if (!isActive || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+      clearGuideDistances();
       startGuideDrag(guide, false, e);
     });
 
@@ -4337,6 +4542,7 @@ if (!window.cssInspectorInjected) {
     if (hoveredGuide && hoveredGuide.id === guideId) {
       hoveredGuide = null;
       hideGuideBadge();
+      clearGuideDistances();
     }
     updateCornerState();
     scheduleRulerRedraw();
@@ -4352,6 +4558,7 @@ if (!window.cssInspectorInjected) {
     }
     hoveredGuide = null;
     hideGuideBadge();
+    clearGuideDistances();
     updateCornerState();
     scheduleRulerRedraw();
   }
